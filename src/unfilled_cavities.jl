@@ -141,12 +141,42 @@ end
     return W > 0 ? (W, slope) : (zero(bb), zero(bb)) # no water, no transmissivity (compute_b_w!)
 end
 
-@parallel_indices (ix, iy) function compute_b_w_iterate_kernel!(b_w, dbw_dh, b, h, zb, po, N, stor, stor_up, b_min, b_max, rho_w, ggrav, gc, melt_open0, melt_open, beta, abs_ub, A_visc, rho_i, n_minus_1, W, bump, b_next, db_next)
+# The gap scheme's time step for melt_newton's derivative dW/dmo, nothing where the gap does not take the melt locally.
+@inline melt_step(::AbstractGapCoupling) = nothing
+@inline melt_step(gu::SchemeGapUpdate) = gu.dt
+
+# d(melt_open)/dh of a cell through its dissipation Q = rho_w g |sum_f share_f q_f dh_f| (compute_mdot!), q_f = -K_f dh_f at
+# fixed K_f: dQ/dh_P = 2 rho_w g sum_f share_f K_f dh_f d(dh_f)/dh_P. 0 where the dissipation is off or the freeze-on floor holds.
+@inline function melt_opening_slope(mask, K_x, K_y, dhdx, dhdy, Q_diss, mo, mdot_min, limit_freeze_on, Linv, rho_w, rho_i, ggrav, inv_dx, inv_dy, ix, iy)
+    (Q_diss[ix, iy] > 0 && !(limit_freeze_on && rho_i * mo <= mdot_min[ix, iy])) || return zero(mo)
+    sx = face_heat_share(mask, ix, iy, ix-1, iy) * K_x[ix, iy] * dhdx[ix, iy] - face_heat_share(mask, ix, iy, ix+1, iy) * K_x[ix+1, iy] * dhdx[ix+1, iy]
+    sy = face_heat_share(mask, ix, iy, ix, iy-1) * K_y[ix, iy] * dhdy[ix, iy] - face_heat_share(mask, ix, iy, ix, iy+1) * K_y[ix, iy+1] * dhdy[ix, iy+1]
+    return 2 * rho_w * ggrav * Linv / rho_i * (sx * inv_dx + sy * inv_dy)
+end
+
+@parallel_indices (ix, iy) function compute_b_w_iterate_kernel!(b_w, dbw_dh, dsrc_dh, b, h, zb, po, N, stor, stor_up, b_min, b_max, rho_w, ggrav, gc, melt_open0, melt_open, beta, abs_ub, A_visc, rho_i, n_minus_1, W, bump, b_next, db_next,
+                                                                mn, mask, K_x, K_y, dhdx, dhdy, Q_diss, mdot_min, limit_freeze_on, Linv, inv_dx, inv_dy)
     if ix <= size(b_w, 1) && iy <= size(b_w, 2)
         gcc = iterate_gap(gc, bump[ix, iy], b_next[ix, iy], db_next[ix, iy], true) # this cell's bump height (compute_beta!), or its gap solve (DiffusiveGapUpdate)
         args = (b[ix, iy], W[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], N[ix, iy], stor[ix, iy], stor_up[ix, iy], b_min, b_max, rho_w, ggrav)
         W0, slope0 = iterate_water(gcc, args..., melt_open0[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], rho_i, n_minus_1) # the melt opening of the start of the step
         W1, slope1 = iterate_water(gcc, args..., melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], rho_i, n_minus_1)  # the head row's own water
+        dtm = melt_step(gcc)
+        dsrc = zero(W1)
+        if mn && dtm !== nothing # melt_newton (ModelParameters): the iterate's melt opening also moves with the head
+            mo = melt_open[ix, iy]
+            dmo = melt_opening_slope(mask, K_x, K_y, dhdx, dhdy, Q_diss, mo, mdot_min, limit_freeze_on, Linv, rho_w, rho_i, ggrav, inv_dx, inv_dy, ix, iy)
+            if dmo != 0
+                eps = oftype(mo, 1e-6) * max(W1, b_min) / dtm # a melt opening that moves the gap by 1e-6 of the water
+                Wp, _ = iterate_water(gcc, args..., mo + eps, beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], rho_i, n_minus_1)
+                Wm, _ = iterate_water(gcc, args..., mo - eps, beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], rho_i, n_minus_1)
+                dWdmo = max(zero(mo), (Wp - Wm) / (2 * eps))
+                W1 < W0 && (slope1 += dWdmo * max(zero(mo), dmo)) # the transmissivity's water
+                # the head row's source S = mdot/rho_w - G(mo)/dt (scheme_head_terms): dS/dh = dmo/dh (rho_i/rho_w - dG/dmo/dt)
+                dsrc = max(zero(mo), -dmo * (rho_i / rho_w - dWdmo / dtm))
+            end
+        end
+        dsrc_dh[ix, iy] = dsrc
         b_w[ix, iy]    = W1 < W0 ? W1 : W0 # where the melt has fallen within the step, no more water than the row holds
         dbw_dh[ix, iy] = W1 < W0 ? slope1 : slope0
     end
@@ -169,8 +199,9 @@ water thickness, a filled cell's with slope `rho_w g |dG/dN|`, and the coupled h
 the transmissivity either). Both are continuous across the regimes and equal `b` exactly under [`FilledCavities`](@ref),
 [`NoUplift`](@ref) and [`ExplicitGapCoupling`](@ref).
 """
-compute_b_w_iterate!(s::State, p::ModelParameters, gc::AbstractGapCoupling = ExplicitGapCoupling()) =
-    (@parallel compute_b_w_iterate_kernel!(s.b_w, s.dbw_dh, s.b, s.h, s.zb, s.po, s.N, s.stor, s.stor_up, p.b_min, p.b_max, p.rho_w, p.g, gc, s.melt_open0, s.melt_open, s.beta, s.abs_ub, s.A_visc, p.rho_i, p.n_minus_1_exp, s.W, s.bump, s.b_next, s.db_next); s)
+compute_b_w_iterate!(s::State, p::ModelParameters, gc::AbstractGapCoupling = ExplicitGapCoupling(); g = nothing) =
+    (@parallel compute_b_w_iterate_kernel!(s.b_w, s.dbw_dh, s.dsrc_dh, s.b, s.h, s.zb, s.po, s.N, s.stor, s.stor_up, p.b_min, p.b_max, p.rho_w, p.g, gc, s.melt_open0, s.melt_open, s.beta, s.abs_ub, s.A_visc, p.rho_i, p.n_minus_1_exp, s.W, s.bump, s.b_next, s.db_next,
+        p.melt_newton && g !== nothing, s.mask, s.K_x, s.K_y, s.dhdx, s.dhdy, s.Q_diss, s.mdot_min, p.limit_freeze_on, 1 / p.L, g === nothing ? zero(p.b_min) : 1 / g.dx, g === nothing ? zero(p.b_min) : 1 / g.dy); s)
 
 """
 $(TYPEDSIGNATURES)

@@ -725,7 +725,7 @@ gap_coupling_terms(sim::Simulation) = gap_coupling_terms(sim, sim.gcp)
 gap_coupling_terms(sim::Simulation, ::ExplicitGapCoupling) = ExplicitGapCoupling()
 gap_coupling_terms(sim::Simulation, gcp::ConsistentGapCoupling) = gap_coupling_terms(sim, gcp, sim.ds)
 gap_coupling_terms(sim::Simulation, ::ConsistentGapCoupling, ::NoDiffusion) =
-    SchemeGapUpdate{typeof(sim.gs), typeof(sim.cls), typeof(sim.dt[])}(sim.dt[], sim.p.br, sim.p.lr, sim.p.b_c, dry_floor(sim))
+    SchemeGapUpdate{typeof(sim.gs), typeof(sim.cls), typeof(sim.dt[])}(sim.dt[], sim.p.br, sim.p.lr, sim.p.b_c, dry_floor(sim), sim.p.close_shut_gaps)
 gap_coupling_terms(sim::Simulation, ::ConsistentGapCoupling, ::WithDiffusion) = DiffusiveGapUpdate(sim.dt[], oftype(sim.dt[], sim.p.br), oftype(sim.dt[], sim.p.lr))
 
 """

@@ -105,12 +105,34 @@ compute_free_surface_weight!(s::State, p::ModelParameters) =
     return wlo + (wup - wlo) * upwind_share(kfs, dh)
 end
 
-@parallel_indices (ix, iy) function compute_face_flux_kernel!(K_x, K_y, q_x, q_y, Re_x, Re_y, b, mask, dhdx, dhdy, valid_x, valid_y, c0, nu, omega, kfs::AbstractKFaceScheme, dsel_x, dsel_y, fsw, fs_c, fs_o)
+# A cell's own laminar transmissivity from its water thickness W. Zero for a gap held at b_min under close_shut_gaps
+# (ModelParameters) on a face between two GROUNDED cells (shut_face): a face between two such cells is then closed. A face to
+# an OCEAN/LAND cell keeps the held cell's own transmissivity, its outlet: closing it can leave a grounded patch with no
+# known head (Antarctica 4 km, day 187.5: a held cell whose only other neighbour sat at its overburden head, N = 0,
+# where the creep slope vanishes, formed a singular pair).
+@inline shut_face(shut, ma, mb) = shut && ma == GROUNDED && mb == GROUNDED
+@inline cell_K(c0, fs_c, fsw, W, shut, gap, b_min) = (shut && gap <= b_min) ? zero(c0) : c0 * (1 + fs_c * fsw) * W^3
+
+# The gap close_shut_gaps tests (cell_K, shut_W): the start-of-step gap b, or under SchemeGapUpdate the lower of b and the
+# end-of-step gap its update gives at the current N (scheme_water, as the head rows), written to State.b_next, which
+# SchemeGapUpdate does not otherwise use. scheme_head_terms reads the same array, so a cell keeps a flat row exactly
+# where its faces are closed.
+@parallel_indices (ix, iy) function held_gap_kernel!(bh, b, W, mask, b_min, b_max, gc, bump, melt_open, beta, abs_ub, A_visc, N, rho_i, n_minus_1)
+    if ix <= size(bh, 1) && iy <= size(bh, 2)
+        bh[ix, iy] = mask[ix, iy] == GROUNDED ? min(b[ix, iy], scheme_water(cell_gap(gc, bump[ix, iy]), b[ix, iy], W[ix, iy], b_min, b_max, melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], rho_i, n_minus_1)) : b[ix, iy]
+    end
+    return
+end
+held_gap!(s::State, p::ModelParameters, gc) = (gc isa SchemeGapUpdate && gc.shut) ?
+    (@parallel held_gap_kernel!(s.b_next, s.b, s.W, s.mask, p.b_min, p.b_max, gc, s.bump, s.melt_open, s.beta, s.abs_ub, s.A_visc, s.N, p.rho_i, p.n_minus_1_exp); s.b_next) : s.b
+
+@parallel_indices (ix, iy) function compute_face_flux_kernel!(K_x, K_y, q_x, q_y, Re_x, Re_y, b, mask, dhdx, dhdy, valid_x, valid_y, c0, nu, omega, kfs::AbstractKFaceScheme, dsel_x, dsel_y, fsw, fs_c, fs_o, gap, b_min, shut)
     nx, ny = size(b, 1), size(b, 2)
     if ix <= size(K_x, 1) && iy <= size(K_x, 2)
         K0, om = zero(c0), omega
         if ix > 1 && ix <= nx
-            Ka, Kb = c0 * (1 + fs_c * fsw[ix-1, iy]) * b[ix-1, iy]^3, c0 * (1 + fs_c * fsw[ix, iy]) * b[ix, iy]^3
+            sh = shut_face(shut, mask[ix-1, iy], mask[ix, iy])
+            Ka, Kb = cell_K(c0, fs_c, fsw[ix-1, iy], b[ix-1, iy], sh, gap[ix-1, iy], b_min), cell_K(c0, fs_c, fsw[ix, iy], b[ix, iy], sh, gap[ix, iy], b_min)
             K0 = face_conductance(kfs, Ka, mask[ix-1, iy], Kb, mask[ix, iy], dsel_x[ix, iy])
             om = omega * (1 + fs_o * face_weight(kfs, K0, Ka, mask[ix-1, iy], Kb, mask[ix, iy], fsw[ix-1, iy], fsw[ix, iy], dsel_x[ix, iy]))
             K0 *= valid_x[ix, iy]
@@ -125,7 +147,8 @@ end
     if ix <= size(K_y, 1) && iy <= size(K_y, 2)
         K0, om = zero(c0), omega
         if iy > 1 && iy <= ny
-            Ka, Kb = c0 * (1 + fs_c * fsw[ix, iy-1]) * b[ix, iy-1]^3, c0 * (1 + fs_c * fsw[ix, iy]) * b[ix, iy]^3
+            sh = shut_face(shut, mask[ix, iy-1], mask[ix, iy])
+            Ka, Kb = cell_K(c0, fs_c, fsw[ix, iy-1], b[ix, iy-1], sh, gap[ix, iy-1], b_min), cell_K(c0, fs_c, fsw[ix, iy], b[ix, iy], sh, gap[ix, iy], b_min)
             K0 = face_conductance(kfs, Ka, mask[ix, iy-1], Kb, mask[ix, iy], dsel_y[ix, iy])
             om = omega * (1 + fs_o * face_weight(kfs, K0, Ka, mask[ix, iy-1], Kb, mask[ix, iy], fsw[ix, iy-1], fsw[ix, iy], dsel_y[ix, iy]))
             K0 *= valid_y[ix, iy]
@@ -160,8 +183,8 @@ Dirichlet cell's placeholder `b = 0` would cut the outlet flux by a factor of 8)
 set, an unfilled cell's transmissivity is `fs_factor` times larger and its `omega` `fs_omega` times larger, weighted by
 `s.fsw` (`free_surface_weight`); `s.Re_x`/`s.Re_y` stay `|q|/nu`.
 """
-compute_face_flux!(s::State, p::ModelParameters, kfs::AbstractKFaceScheme = Arithmetic(), gc::AbstractGapCoupling = ExplicitGapCoupling()) =
-    (compute_b_w!(s, p); compute_free_surface_weight!(s, p); @parallel compute_face_flux_kernel!(s.K_x, s.K_y, s.q_x, s.q_y, s.Re_x, s.Re_y, s.b_w, s.mask, s.dhdx, s.dhdy, s.valid_x, s.valid_y, p.g / (12 * p.nu), p.nu, p.omega, kfs, s.dhdx, s.dhdy, s.fsw, p.fs_factor - 1, p.fs_omega - 1); s)
+compute_face_flux!(s::State, p::ModelParameters, kfs::AbstractKFaceScheme = Arithmetic(), gc::AbstractGapCoupling = ExplicitGapCoupling(); g = nothing) =
+    (compute_b_w!(s, p); compute_free_surface_weight!(s, p); @parallel compute_face_flux_kernel!(s.K_x, s.K_y, s.q_x, s.q_y, s.Re_x, s.Re_y, s.b_w, s.mask, s.dhdx, s.dhdy, s.valid_x, s.valid_y, p.g / (12 * p.nu), p.nu, p.omega, kfs, s.dhdx, s.dhdy, s.fsw, p.fs_factor - 1, p.fs_omega - 1, held_gap!(s, p, gc), p.b_min, p.close_shut_gaps); s)
 
 # Under ImplicitUpwind the face flux q = -K(W_d)*dphi of a face depends on the head through the water thickness W_d of
 # its donor d (the higher-potential cell), where that depth is free (s.dbw_dh = 1: unfilled or uplifted). With
@@ -205,12 +228,15 @@ end
     J = free_water_newton(Kd, Re, abs(g), Wd, dWd, om_f, omega, wd, dwd, fs_c, fs_o, nu, s)
     return hi ? J : -J
 end
-@parallel_indices (ix, iy) function water_depth_newton_kernel!(Jw_x, Jw_y, K_x, K_y, Re_x, Re_y, dhdx, dhdy, b_w, dbw_dh, mask, c0, omega, kfs, fsw, dfsw_dh, fs_c, fs_o, nu)
+# Water thickness a face's Newton terms see: none for a shut gap (cell_K), so its transmissivity there is 0 as in K_x/K_y.
+@inline shut_W(W, shut, gap, b_min) = (shut && gap <= b_min) ? zero(W) : W
+
+@parallel_indices (ix, iy) function water_depth_newton_kernel!(Jw_x, Jw_y, K_x, K_y, Re_x, Re_y, dhdx, dhdy, b_w, dbw_dh, mask, c0, omega, kfs, fsw, dfsw_dh, fs_c, fs_o, nu, gap, b_min, shut)
     nx, ny = size(b_w, 1), size(b_w, 2)
     if ix <= size(Jw_x, 1) && iy <= size(Jw_x, 2)
         J = zero(omega)
         if ix > 1 && ix <= nx && K_x[ix, iy] > 0 && dhdx[ix, iy] != 0
-            J = face_newton(kfs, dhdx[ix, iy], K_x[ix, iy], Re_x[ix, iy], b_w[ix-1, iy], b_w[ix, iy], dbw_dh[ix-1, iy], dbw_dh[ix, iy],
+            J = face_newton(kfs, dhdx[ix, iy], K_x[ix, iy], Re_x[ix, iy], shut_W(b_w[ix-1, iy], shut_face(shut, mask[ix-1, iy], mask[ix, iy]), gap[ix-1, iy], b_min), shut_W(b_w[ix, iy], shut_face(shut, mask[ix-1, iy], mask[ix, iy]), gap[ix, iy], b_min), dbw_dh[ix-1, iy], dbw_dh[ix, iy],
                             mask[ix-1, iy], mask[ix, iy], fsw[ix-1, iy], fsw[ix, iy], dfsw_dh[ix-1, iy], dfsw_dh[ix, iy], c0, omega, fs_c, fs_o, nu)
         end
         Jw_x[ix, iy] = J
@@ -218,7 +244,7 @@ end
     if ix <= size(Jw_y, 1) && iy <= size(Jw_y, 2)
         J = zero(omega)
         if iy > 1 && iy <= ny && K_y[ix, iy] > 0 && dhdy[ix, iy] != 0
-            J = face_newton(kfs, dhdy[ix, iy], K_y[ix, iy], Re_y[ix, iy], b_w[ix, iy-1], b_w[ix, iy], dbw_dh[ix, iy-1], dbw_dh[ix, iy],
+            J = face_newton(kfs, dhdy[ix, iy], K_y[ix, iy], Re_y[ix, iy], shut_W(b_w[ix, iy-1], shut_face(shut, mask[ix, iy-1], mask[ix, iy]), gap[ix, iy-1], b_min), shut_W(b_w[ix, iy], shut_face(shut, mask[ix, iy-1], mask[ix, iy]), gap[ix, iy], b_min), dbw_dh[ix, iy-1], dbw_dh[ix, iy],
                             mask[ix, iy-1], mask[ix, iy], fsw[ix, iy-1], fsw[ix, iy], dfsw_dh[ix, iy-1], dfsw_dh[ix, iy], c0, omega, fs_c, fs_o, nu)
         end
         Jw_y[ix, iy] = J
@@ -243,11 +269,12 @@ downstream side was moved upstream, then to its thinner cell, and the head itera
 Helheim (500 m, dt = 30 min, from day 270 of a year) that took 32 iterations a step, 17 of them after the head had first
 converged; the blend at `grad_blend = 1e-4` takes about 13 (see `ImplicitUpwind`).
 """
-function compute_face_flux!(s::State, p::ModelParameters, kfs::ImplicitUpwind, gc::AbstractGapCoupling = ExplicitGapCoupling())
-    compute_b_w_iterate!(s, p, gc)
+function compute_face_flux!(s::State, p::ModelParameters, kfs::ImplicitUpwind, gc::AbstractGapCoupling = ExplicitGapCoupling(); g = nothing)
+    compute_b_w_iterate!(s, p, gc; g = g) # g: the grid spacing for melt_newton (ModelParameters)
     compute_free_surface_weight!(s, p)
-    @parallel compute_face_flux_kernel!(s.K_x, s.K_y, s.q_x, s.q_y, s.Re_x, s.Re_y, s.b_w, s.mask, s.dhdx, s.dhdy, s.valid_x, s.valid_y, p.g / (12 * p.nu), p.nu, p.omega, kfs, s.dhdx, s.dhdy, s.fsw, p.fs_factor - 1, p.fs_omega - 1)
-    @parallel water_depth_newton_kernel!(s.Jw_x, s.Jw_y, s.K_x, s.K_y, s.Re_x, s.Re_y, s.dhdx, s.dhdy, s.b_w, s.dbw_dh, s.mask, p.g / (12 * p.nu), p.omega, kfs, s.fsw, s.dfsw_dh, p.fs_factor - 1, p.fs_omega - 1, p.nu)
+    bh = held_gap!(s, p, gc) # the gap close_shut_gaps tests, the one the head rows read
+    @parallel compute_face_flux_kernel!(s.K_x, s.K_y, s.q_x, s.q_y, s.Re_x, s.Re_y, s.b_w, s.mask, s.dhdx, s.dhdy, s.valid_x, s.valid_y, p.g / (12 * p.nu), p.nu, p.omega, kfs, s.dhdx, s.dhdy, s.fsw, p.fs_factor - 1, p.fs_omega - 1, bh, p.b_min, p.close_shut_gaps)
+    @parallel water_depth_newton_kernel!(s.Jw_x, s.Jw_y, s.K_x, s.K_y, s.Re_x, s.Re_y, s.dhdx, s.dhdy, s.b_w, s.dbw_dh, s.mask, p.g / (12 * p.nu), p.omega, kfs, s.fsw, s.dfsw_dh, p.fs_factor - 1, p.fs_omega - 1, p.nu, bh, p.b_min, p.close_shut_gaps)
     return s
 end
 

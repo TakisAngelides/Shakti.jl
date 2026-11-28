@@ -298,7 +298,7 @@ The default values of `ModelParameters`:
 | ``g`` | `g` | 9.81 m s⁻² | gravity |
 | ``\nu`` | `nu` | 1.787 × 10⁻⁶ m² s⁻¹ | kinematic viscosity of water |
 | ``\omega`` | `omega` | 10⁻³ | laminar–turbulent transition [Sommers2018](@cite) |
-| ``f_K``, ``f_{\omega}``, ``\beta`` | `fs_factor`, `fs_omega`, `fs_blend` | 1, 1, 0.65 (off) | free-surface layer in unfilled cavities: transmissivity and ``\omega`` factors (4 and 2 for the free-surface law), ramp over ``\beta b`` of empty depth |
+| ``f_K``, ``f_{\omega}``, ``\beta`` | `fs_factor`, `fs_omega`, `fs_blend` | 4, 2, 0.65 (on) | free-surface layer in unfilled cavities: transmissivity and ``\omega`` factors (1, 1 for the duct law everywhere), ramp over ``\beta b`` of empty depth |
 | ``n`` | `n` | 3 | Glen's law exponent |
 | ``L`` | `L` | 3.34 × 10⁵ J kg⁻¹ | latent heat of fusion |
 | ``b_r``, ``l_r`` | `br`, `lr` | 0.1 m, 2 m | bump height and spacing |

@@ -40,6 +40,8 @@ struct ModelParameters{F <: AbstractFloat, NE1, NE2, NE3}
     limit_freeze_on::Bool           # cap freeze-on at the water the gap can supply this step (mdot >= -rho_i*C, see freeze_on_capacity!)
     outflow_only_land::Bool         # LAND faces pass water out of the grounded ice only, never in (compute_face_masks!, mask.jl), ShaktiSheet(original = true) keeps them open in both directions
     outflow_only_ocean::Bool        # same for OCEAN faces (false allows ocean water into the bed, e.g. tidal intrusion)
+    close_shut_gaps::Bool           # a GROUNDED cell whose gap is held at b_min passes no water out (zero transmissivity on its side of each face, compute_face_flux!)
+    melt_newton::Bool               # ImplicitUpwind: a cell's water-thickness slope dW/dh includes the melt opening's response to its own head (compute_b_w_iterate!)
     n_exp::NE1         # canonical_exponent(n), see the fast-exponentiation note below
     n_minus_1_exp::NE2 # canonical_exponent(n - 1)
     inv_n_exp::NE3     # canonical_exponent(1 / n)
@@ -124,6 +126,26 @@ one state at every `dt` on the ramp and on Drang Drung, at about the Picard iter
 `fs_factor`/`fs_omega` need their own bound, `Shakti.fs_blend_monotone(fs_factor, fs_omega)`, and `Simulation` warns
 when `fs_blend` lies below it. See `free_surface_weight` (`water_flux.jl`).
 
+`melt_newton` (default `false`) adds to the slope `dW/dh` of a cell's end-of-step water thickness under [`ImplicitUpwind`](@ref)
+the part that comes through its melt opening where that opening is taken at the iterate (`compute_b_w_iterate!`):
+`dW/dmo * dmo/dh`, with `dmo/dh` the response of the dissipation `rho_w g |sum q dh|` to the cell's own head at the
+current face transmissivities, and never below 0. It linearises the loop `h -> mdot -> W -> K -> q` that the
+Picard iteration otherwise closes one iteration late.
+
+`close_shut_gaps` (default `false`) gives a `GROUNDED` cell whose gap is held at `b_min` by the clamp zero transmissivity
+on its side of each face to another `GROUNDED` cell ([`compute_face_flux!`](@ref)): such a cell passes no water to its
+grounded neighbours, and water still flows in through a face whose other cell is upstream ([`Upwind`](@ref),
+[`ImplicitUpwind`](@ref)). Its faces to `OCEAN` and `LAND` cells stay open, with the held cell's own transmissivity, so a
+grounded patch keeps its outlet and a known head. Its transmissivity `b_min^3 g/(12 nu)` (`~1e-13` m^2/s at
+`b_min = 1e-6`) carries no measurable flux, but a cell, or a group of cells, coupled only through such faces and with no
+creep slope (the clamp holds the gap) has a head row of that size, numerically singular (zero pivots in
+[`LUDirectSolver`](@ref) and `CUDSSDirectSolver`). With the faces closed, a shut cell with no inflow takes its head from
+its own budget (`closed_cell_head`, `linear_solver.jl`). Under the elliptic scheme's `SchemeGapUpdate` the held gap is
+the lower of the start-of-step gap and the end-of-step gap its update gives at the current `N` (`held_gap!`,
+`water_flux.jl`, written to `State.b_next`), and the head row of such a cell keeps the flat slope of its clamped update
+(`scheme_head_terms`), so the faces and the rows see the same cells. Leave it off where `b_min` is large enough to
+conduct (the original sheet's `1e-3`).
+
 `outflow_only_land` and `outflow_only_ocean` (default `true`) let a `LAND` or `OCEAN` face pass water out of the grounded
 ice only. A face whose fixed head lies above the cell's is closed (`compute_face_masks!`, `mask.jl`).
 `outflow_only_ocean = false` lets seawater into the bed. [`ShaktiSheet`](@ref)`(original = true)` sets both to `false` in
@@ -202,7 +224,9 @@ function ModelParameters(;
     gap_opening_melt::Symbol = :full,
     limit_freeze_on = true,
     outflow_only_land = true,
-    outflow_only_ocean = true)
+    outflow_only_ocean = true,
+    close_shut_gaps = false,
+    melt_newton = false)
 
     T_hysteresis >= 0 || throw(ArgumentError("T_hysteresis must be >= 0 (got $T_hysteresis): the thaw threshold T_freeze + T_hysteresis may not lie below the freeze threshold"))
     (fs_factor > 0 && fs_omega > 0 && fs_blend >= 0) ||
@@ -218,7 +242,7 @@ function ModelParameters(;
     return ModelParameters(
         F(rho_w), F(rho_sw), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(fs_blend),
         mdot_includes_G, mdot_includes_frictional, mdot_includes_potential, mdot_includes_sensible, mdot_includes_qT, gap_opening_melt,
-        limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), n_exp, n_minus_1_exp, inv_n_exp
+        limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), n_exp, n_minus_1_exp, inv_n_exp
     )
 
 end

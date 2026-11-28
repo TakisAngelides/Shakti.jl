@@ -62,6 +62,7 @@ mutable struct CUDSSDirectSolver{F <: AbstractFloat, SALS <: SparseAssembledLine
     x_gpu::VGPU
     host_vals::Vector{F}    # CPU-side scratch for the permuted nzval, length nnz(sals.M), reused every solve (no allocation per solve)
     h_vec::Vector{F}        # CPU-side result buffer, mirrors CholeskyDirectSolver's h_vec
+    row_scale::Vector{F}    # LU only: 1/max|row| of each row, applied to the matrix and rhs before the factorization (cudss_solve!)
 end
 
 """
@@ -75,6 +76,11 @@ does not work here (ParallelStencil's own GPU field arrays are incompatible with
 `:spd` (Cholesky: the matrix must be symmetric positive definite. The head matrix of every face scheme but
 [`ImplicitUpwind`](@ref) is, when every connected group of `GROUNDED` cells has an open OCEAN/LAND face, storage or a
 nonzero gap slope, see "Linear solvers" in Numerical details; WithDiffusion's gap system always is).
+
+Under `:general` each row and its right-hand side entry are divided by the row's largest entry before the
+factorization. This leaves the solution unchanged. cuDSS pivots statically and replaces a pivot below a fixed size,
+and the head rows span many orders of magnitude (a cell with almost no water has a row of order `1e-33` under
+[`ImplicitUpwind`](@ref)), so without the scaling it can report a zero pivot for a regular matrix.
 """
 function CUDSSDirectSolver(g::Grid{F}; structure::Symbol = :general) where F
     structure in (:spd, :general) || error("Unknown structure: $structure (use :spd or :general)")
@@ -108,7 +114,7 @@ function CUDSSDirectSolver(g::Grid{F}; structure::Symbol = :general) where F
     host_vals = zeros(F, nz)
     h_vec     = zeros(F, n)
 
-    return CUDSSDirectSolver(sals, A_gpu, vals_perm, solver, general, b_gpu, x_gpu, host_vals, h_vec)
+    return CUDSSDirectSolver(sals, A_gpu, vals_perm, solver, general, b_gpu, x_gpu, host_vals, h_vec, zeros(F, general ? n : 0))
 end
 
 supports_nonsymmetric(ls::CUDSSDirectSolver) = ls.general
@@ -145,15 +151,36 @@ end
 
 # Scatters the freshly assembled sals.M values into the existing GPU matrix in place (never a fresh conversion, see the
 # module notes), refactorizes reusing the symbolic analysis, checks the factorization, and solves sals.rhs into ls.h_vec.
+# LU equilibrates the rows first: each row and its rhs entry are divided by the row's largest entry, which leaves the
+# solution unchanged. cuDSS pivots statically, replacing a pivot below a fixed threshold, and the head rows span tens of
+# orders of magnitude (a cell with almost no water has a row of ~1e-33 under ImplicitUpwind, an open cell ~1e-12, a
+# Dirichlet row 1): unscaled, such a row's pivot was replaced although the matrix was regular (Antarctica 4 km, day 130:
+# KLU factors the same matrix with rcond 3e-9).
 function cudss_solve!(ls::CUDSSDirectSolver)
-    nzval, host_vals, perm = ls.sals.M.nzval, ls.host_vals, ls.vals_perm
-    @inbounds for k in eachindex(host_vals) # CPU-side gather into the GPU matrix's own nonzero order, into a preallocated buffer
-        host_vals[k] = nzval[perm[k]]
+    M = ls.sals.M
+    nzval, host_vals, perm = M.nzval, ls.host_vals, ls.vals_perm
+    if ls.general
+        r = ls.row_scale
+        fill!(r, zero(eltype(r)))
+        rows = rowvals(M)
+        @inbounds for k in eachindex(nzval)
+            r[rows[k]] = max(r[rows[k]], abs(nzval[k]))
+        end
+        @inbounds for i in eachindex(r)
+            r[i] = r[i] > 0 ? inv(r[i]) : one(eltype(r))
+        end
+        @inbounds for k in eachindex(host_vals)
+            host_vals[k] = nzval[perm[k]] * r[rows[perm[k]]]
+        end
+    else
+        @inbounds for k in eachindex(host_vals) # CPU-side gather into the GPU matrix's own nonzero order, into a preallocated buffer
+            host_vals[k] = nzval[perm[k]]
+        end
     end
     copyto!(ls.A_gpu.nzVal, host_vals) # host -> device, straight into the existing matrix's values
     ls.general ? lu!(ls.solver, ls.A_gpu) : cholesky!(ls.solver, ls.A_gpu) # refactorize in place, reusing the symbolic analysis
     check_cudss_factorization(ls)
-    copyto!(ls.b_gpu, ls.sals.rhs)
+    ls.general ? copyto!(ls.b_gpu, ls.sals.rhs .* ls.row_scale) : copyto!(ls.b_gpu, ls.sals.rhs)
     ls.x_gpu .= ls.solver \ ls.b_gpu
     copyto!(ls.h_vec, ls.x_gpu)
     all(isfinite, ls.h_vec) || error("CUDSSDirectSolver: the solve returned non-finite values (", count(!isfinite, ls.h_vec),

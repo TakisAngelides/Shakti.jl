@@ -458,7 +458,9 @@ supports_nonsymmetric(::LUDirectSolver) = true
 # none of this, since englacial storage e_v/dt keeps every row's diagonal positive.
 # Not covered: a multi-cell patch with open internal faces but no open OCEAN/LAND face, e_v = 0, and
 # gd = 0 in every cell (N = 0 under ExplicitGapCoupling, the gap update clamped flat in N under
-# ConsistentGapCoupling) has no head level of its own: its block is singular.
+# ConsistentGapCoupling) has no head level of its own: its block is singular. The commonest such patch, cells
+# whose gap is held at b_min and which are coupled only to each other, has its faces closed under
+# ModelParameters(close_shut_gaps = true), so each of its cells is a closed cell here.
 @inline closed_cell(aE, aW, aN, aS) = aE + aW + aN + aS <= 0
 
 @inline function closed_cell_head(zb, po, mdot, mo, beta, abs_ub, ieb, dsrc, A, lc, rho_w, rho_i, ggrav, n, N_min, N_max, stor = zero(po), stor_up = zero(po), sempty = zero(po))
@@ -573,6 +575,8 @@ Kernel form of [`ConsistentGapCoupling`](@ref), built every step ([`gap_coupling
 `GS` and creep-length scheme `CLS` as type parameters, the step `dt` and `br`, `lr`, `b_c`. Its gap update
 [`gap_update`](@ref) is defined next to `compute_b!` (`run.jl`), from the same per-cell formulas. `dry_floor` is true
 under [`FilledCavities`](@ref) without uplift: the volume the `b_min` clamp keeps is then dry ([`scheme_water`](@ref)).
+`shut` is `ModelParameters.close_shut_gaps`: a cell whose gap is held at `b_min` then passes no water to another such
+cell, so its row keeps the slope of its clamped gap update ([`scheme_head_terms`](@ref)).
 """
 struct SchemeGapUpdate{GS, CLS, F} <: AbstractGapCoupling
     dt::F
@@ -580,7 +584,9 @@ struct SchemeGapUpdate{GS, CLS, F} <: AbstractGapCoupling
     lr::F
     b_c::F
     dry_floor::Bool
+    shut::Bool
 end
+SchemeGapUpdate{GS, CLS, F}(dt, br, lr, b_c, dry_floor) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(dt, br, lr, b_c, dry_floor, false)
 
 """
 $(TYPEDSIGNATURES)
@@ -609,7 +615,7 @@ end
 # `br`, so the fully implicit gap update the head rows assume matches compute_b_fully_implicit_kernel!. A no-op for the
 # explicit coupling, and bit for bit `br` without uplift.
 @inline cell_gap(gc::AbstractGapCoupling, bump) = gc
-@inline cell_gap(gu::SchemeGapUpdate{GS, CLS, F}, bump) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(gu.dt, F(bump), gu.lr, gu.b_c, gu.dry_floor)
+@inline cell_gap(gu::SchemeGapUpdate{GS, CLS, F}, bump) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(gu.dt, F(bump), gu.lr, gu.b_c, gu.dry_floor, gu.shut)
 @inline cell_gap(gu::DiffusiveGapUpdate{F}, bump) where F = DiffusiveGapUpdate{F}(gu.dt, F(bump), gu.lr)
 
 # Head-row terms (source `gs`, diagonal `gd`) of a GROUNDED cell with the gap change of the gap scheme (SchemeGapUpdate):
@@ -639,7 +645,7 @@ end
 
 # Every regime stores its end-of-step water against the water present W (State.W, at the start of the step): the gap,
 # less last step's empty volume, plus last step's uplift layer.
-@inline function scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W)
+@inline function scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W, bh = b)
     inv_dt = 1 / gu.dt
     if stor_up > 0 && h > zb + po / (rho_w * ggrav)
         Gu = scheme_gap(gu, b, b_min, b_max, mo, beta, abs_ub, A, zero(N), rho_i, n_minus_1)
@@ -655,6 +661,22 @@ end
     Gm = scheme_water(gu, b, W, b_min, b_max, mo, beta, abs_ub, A, N - δ, rho_i, n_minus_1)
     Gp = scheme_water(gu, b, W, b_min, b_max, mo, beta, abs_ub, A, N + δ, rho_i, n_minus_1)
     gd = rho_w * ggrav * max(zero(b), (Gm - Gp) / (2δ)) * inv_dt # dG/dh = -rho_w g dG/dN >= 0 (the gap closes faster as N grows)
+    if iszero(gd) && !gu.dry_floor && !(gu.shut && bh <= b_min)
+        # The clamp holds the gap at b_min (or b_max) on both sides of N, so G is flat and the row keeps only its faces,
+        # whose transmissivity is ~1e-13 m^2/s at b_min = 1e-6: two such cells coupled only to each other form an
+        # exactly singular block. The Newton slope then takes the unclamped update's, the slope G has as soon as N leaves
+        # the clamp. The source keeps the clamped G0 - W, so a converged step solves the same equations.
+        # Not where close_shut_gaps (gu.shut) has closed the cell's side of its faces: bh is the gap the faces were
+        # closed by (State.b_next, held_gap!: the end-of-step gap at this N), so no two such cells pass water to each
+        # other and the row keeps its own flat slope, with its faces to cells with water. The unclamped slope there only
+        # lags the head, a fixed point iteration that closes Kf/(gd + Kf) of the remaining step per iteration (Kf the
+        # sum of its face coefficients; Antarctica 4 km, day 120: 0.07 to 0.13, 27 to 81 iterations a step). A test on
+        # b alone misses a gap a hair above b_min (1e-9 m) that the update closes to b_min; a test on G0 that the faces
+        # do not share leaves two flat cells coupled only to each other (zero pivots, Antarctica 4 km, day 130).
+        Um = gap_update(gu, b, mo, beta, abs_ub, A * pow(abs(N - δ), n_minus_1) * (N - δ), rho_i)
+        Up = gap_update(gu, b, mo, beta, abs_ub, A * pow(abs(N + δ), n_minus_1) * (N + δ), rho_i)
+        gd = rho_w * ggrav * max(zero(b), (Um - Up) / (2δ)) * inv_dt
+    end
     return mdot / rho_w - (G0 - W) * inv_dt + gd * h, gd
 end
 
@@ -735,7 +757,7 @@ end
 @inline head_gap_terms(::ExplicitGapCoupling, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn) =
     cavity_head_terms(b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W)
 @inline head_gap_terms(gu::SchemeGapUpdate, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn) =
-    scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W)
+    scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W, gu.shut ? bn : b)
 @inline head_gap_terms(gu::DiffusiveGapUpdate, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn) =
     diffusive_head_terms(gu, b, mdot, h, zb, po, stor, rho_w, ggrav, stor_up, W, bn, gbn)
 
@@ -923,7 +945,7 @@ end
 # range from the elementwise max size over ALL array arguments, and the flat
 # length-(nx*ny) nzval/rhs vectors would make that (nx*ny, ny) -- nx*ny^2
 # iterations, almost all failing the bounds check (measured 19x slower at 512x512).
-@parallel_indices (ix, iy) function update_SALS_elliptic_kernel!(mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
+@parallel_indices (ix, iy) function update_SALS_elliptic_kernel!(dsrc_dh, mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
 
     nx, ny = size(mask, 1), size(mask, 2)
 
@@ -976,6 +998,7 @@ end
                                             A_visc[ix, iy], lc[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, N_min, N_max, stor[ix, iy], stor_up[ix, iy], W[ix, iy])
             else
                 gs, gd = head_gap_terms(cell_gap(gc, bump[ix, iy]), b[ix, iy], b_min, b_max, mdot[ix, iy], melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], lc[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, stor_up[ix, iy], W[ix, iy], b_next[ix, iy], db_next[ix, iy])
+                gs, gd = gs + dsrc_dh[ix, iy] * h[ix, iy], gd + dsrc_dh[ix, iy] # melt_newton: the source's response to the head through the melt opening, Newton-linearised (compute_b_w_iterate!)
                 sd, srhs = englacial_storage_terms(e_v, dt, h[ix, iy], be_old[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav)
                 aP = (aE + aW + aN + aS) + sd + gd # diffusion + englacial storage (zero for e_v = 0) + the gap terms' diagonal (the Newton-linearised creep closure)
 
@@ -1046,7 +1069,7 @@ function update_SALS_elliptic!(sals::SparseAssembledLinearSystem, s::State, g::G
     fill!(nzval, 0)
     fill!(rhs, 0)
 
-    @parallel (1:g.nx, 1:g.ny) update_SALS_elliptic_kernel!(s.mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
+    @parallel (1:g.nx, 1:g.ny) update_SALS_elliptic_kernel!(s.dsrc_dh, s.mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
 
     return
 
@@ -1058,7 +1081,7 @@ end
 # stored as the raw positive face transmissivities -- stencil_matvec_kernel!
 # below applies the minus sign when it uses them, matching the sign
 # convention update_SALS_elliptic_kernel! bakes directly into nzval.
-@parallel_indices (ix, iy) function update_MFLS_elliptic_kernel!(mask, aP, aE, aW, aN, aS, rhs, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
+@parallel_indices (ix, iy) function update_MFLS_elliptic_kernel!(dsrc_dh, mask, aP, aE, aW, aN, aS, rhs, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
 
     nx, ny = size(mask, 1), size(mask, 2)
 
@@ -1094,6 +1117,7 @@ end
                                             A_visc[ix, iy], lc[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, N_min, N_max, stor[ix, iy], stor_up[ix, iy], W[ix, iy])
             else
                 gs, gd = head_gap_terms(cell_gap(gc, bump[ix, iy]), b[ix, iy], b_min, b_max, mdot[ix, iy], melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], lc[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, stor_up[ix, iy], W[ix, iy], b_next[ix, iy], db_next[ix, iy])
+                gs, gd = gs + dsrc_dh[ix, iy] * h[ix, iy], gd + dsrc_dh[ix, iy] # melt_newton: the source's response to the head through the melt opening, Newton-linearised (compute_b_w_iterate!)
                 sd, srhs = englacial_storage_terms(e_v, dt, h[ix, iy], be_old[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav)
                 aP[ix, iy] = (aE_ij + aW_ij + aN_ij + aS_ij) + sd + gd
 
@@ -1150,7 +1174,7 @@ function update_MFLS_elliptic!(mfls::MatrixFreeLinearSystem, s::State, g::Grid, 
     fill!(mfls.aS, 0)
     fill!(mfls.rhs, 0)
 
-    @parallel (1:g.nx, 1:g.ny) update_MFLS_elliptic_kernel!(s.mask, mfls.aP, mfls.aE, mfls.aW, mfls.aN, mfls.aS, mfls.rhs, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
+    @parallel (1:g.nx, 1:g.ny) update_MFLS_elliptic_kernel!(s.dsrc_dh, s.mask, mfls.aP, mfls.aE, mfls.aW, mfls.aN, mfls.aS, mfls.rhs, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
 
     return
 

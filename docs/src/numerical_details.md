@@ -516,6 +516,11 @@ uplifted regime, or with a gap that still responds to ``N``. An enclosed group w
 every cell at ``N = 0`` or with its gap held at a bound) makes it singular, with its head fixed only up to a
 constant. Closed cells and `OTHER_BASIN` and `FROZEN_BED` cells have identity rows and do not affect this.
 
+The commonest such group on an ice sheet is a set of cells whose gaps are held at ``b_{\min}``, coupled to each
+other through faces of transmissivity ``b_{\min}^3 g/(12\nu)``. `ModelParameters(close_shut_gaps = true)` closes the
+side of each such cell on its faces to other grounded cells, so each one takes its head from its own budget. Its
+faces to `OCEAN` and `LAND` cells stay open, since they give the group its known head.
+
 The Newton terms of `"implicit_upwind"` make the matrix non-symmetric. It keeps the sign pattern of an M-matrix,
 a positive diagonal and no positive entries off it, and stays non-singular under the same condition, but it is
 not positive definite in general. Cholesky factorization and the conjugate-gradient method (CG) therefore apply
@@ -536,7 +541,8 @@ factorization costs about ``n^{3/2}`` operations on a two-dimensional grid, and 
 `LUDirectSolver` factorizes with KLU up to 10 000 cells and with UMFPACK beyond, where UMFPACK is the faster of
 the two. KLU refactorizes into its existing storage on the pivot sequence of its last full factorization, so it
 allocates nothing per solve, and pivots afresh when its reciprocal condition estimate drops a thousandfold.
-`LUDirectSolver(grid; lagged = true)` reuses its last factorization as the preconditioner of a GMRES solve and
+`CUDSSDirectSolver` with LU first scales each row by its largest entry, since cuDSS replaces small pivots and
+the rows of cells with almost no water are many orders of magnitude smaller than the others. `LUDirectSolver(grid; lagged = true)` reuses its last factorization as the preconditioner of a GMRES solve and
 refactorizes only when GMRES stalls. A matrix-free solver never forms the matrix. It applies the five-point
 stencil from the per-cell coefficients, so it runs wherever the fields live, and it is the only kind that runs
 with the fields on a GPU.
