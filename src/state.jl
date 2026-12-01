@@ -69,6 +69,7 @@ struct State{A <: AbstractArray}
     D_x::A        # channel-wall diffusion coefficient in x direction (SUHMO Eq. 10, WithDiffusion only -- see AbstractDiffusionScheme, linear_solver.jl)
     K_x::A        # face transmissivity in x direction: what the linear system assembles and q_x is built from (compute_face_flux!, water_flux.jl)
     Jw_x::A       # ImplicitUpwind: Newton coefficient of the x-face flux in the donor's head through its water thickness [m/s], signed by donor side (water_depth_newton_kernel!); zero otherwise
+    Jg_x::A       # ImplicitUpwind: Newton coefficient of the x-face flux in its head gradient through the blend's upwind share [m^2/s] (blend_newton, water_flux.jl); zero otherwise
     don_x::A      # unused since ImplicitUpwind's faces blend (k_face_scheme.jl); kept so that older checkpoints, which store the whole State, still load
     valid_x::A    # 1.0 where the x-face does NOT touch an OTHER_BASIN or FROZEN_BED cell, else 0.0
 
@@ -84,6 +85,7 @@ struct State{A <: AbstractArray}
     D_y::A        # channel-wall diffusion coefficient in y direction, the y-face counterpart of D_x
     K_y::A        # face transmissivity in y direction, the y-face counterpart of K_x
     Jw_y::A       # ImplicitUpwind: the y-face counterpart of Jw_x
+    Jg_y::A       # ImplicitUpwind: the y-face counterpart of Jg_x
     don_y::A      # unused, see don_x
     valid_y::A    # 1.0 where the y-face does NOT touch an OTHER_BASIN or FROZEN_BED cell, else 0.0
 end
@@ -172,6 +174,7 @@ function State(g::Grid)
     D_x     = initialize_xface_field(g)
     K_x     = initialize_xface_field(g)
     Jw_x    = initialize_xface_field(g)
+    Jg_x    = initialize_xface_field(g)
     don_x   = initialize_xface_field(g)
     valid_x = @fill(1.0, g.nx+1, g.ny) # float 1.0 = valid; recomputed in compute_face_masks!
 
@@ -187,13 +190,14 @@ function State(g::Grid)
     D_y     = initialize_yface_field(g)
     K_y     = initialize_yface_field(g)
     Jw_y    = initialize_yface_field(g)
+    Jg_y    = initialize_yface_field(g)
     don_y   = initialize_yface_field(g)
     valid_y = @fill(1.0, g.nx, g.ny+1) # float 1.0 = valid; recomputed in compute_face_masks!
 
     return State(
         h, pw, po, b, b_w, fsw, dfsw_dh, dsrc_dh, dbw_dh, W, b_e, stor, stor_up, b_next, db_next, beta, bump, lc, abs_ub, mdot, melt_open, melt_open0, dh_it, mdot_min, Q_b, Q_diss, Q_sens, Re, K, G, q_T, zb, zs, H, ieb, ieb_own, ieb_external, lambda, A_visc, N, mask,
-        dhdx, db_x, q_x, Re_x, b_x, ub_x, taub_x, dpwdx, D_x, K_x, Jw_x, don_x, valid_x,
-        dhdy, db_y, q_y, Re_y, b_y, ub_y, taub_y, dpwdy, D_y, K_y, Jw_y, don_y, valid_y,
+        dhdx, db_x, q_x, Re_x, b_x, ub_x, taub_x, dpwdx, D_x, K_x, Jw_x, Jg_x, don_x, valid_x,
+        dhdy, db_y, q_y, Re_y, b_y, ub_y, taub_y, dpwdy, D_y, K_y, Jw_y, Jg_y, don_y, valid_y,
     )
 
 end

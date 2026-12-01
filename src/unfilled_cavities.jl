@@ -234,7 +234,7 @@ store_start_of_step_melt!(::ImplicitUpwind, s::State) = (copyto!(s.melt_open0, s
     return hn
 end
 
-@parallel_indices (ix, iy) function limit_head_step_kernel!(h, h_prev, dh_it, b, zb, po, stor, stor_up, rho_w, ggrav, filled_cap, mask, land, ocean, db_x, db_y)
+@parallel_indices (ix, iy) function limit_head_step_kernel!(h, h_prev, dh_it, b, zb, po, stor, stor_up, rho_w, ggrav, filled_cap, mask, land, ocean, db_x, db_y, grp, blisters)
     if ix <= size(h, 1) && iy <= size(h, 2)
         hn, hp, z = h[ix, iy], h_prev[ix, iy], zb[ix, iy]
         ins = max(oftype(z, 1e-6) * b[ix, iy], 64 * eps(abs(z) + one(z))) # a step inside the new regime, keeping W ~ b
@@ -263,10 +263,14 @@ end
             iy > 1          && closes_inflow(mask[ix, iy-1], land, ocean) && (hn = stop_at_boundary_head(hn, hp, h[ix, iy-1] - db_y[ix, iy], ins))
             iy < size(h, 2) && closes_inflow(mask[ix, iy+1], land, ocean) && (hn = stop_at_boundary_head(hn, hp, h[ix, iy+1] + db_y[ix, iy+1], ins))
         end
-        d, dl = hn - hp, dh_it[ix, iy]
-        d * dl < 0 && abs(d) > abs(dl) / 2 && (hn = hp + copysign(abs(dl) / 2, d)) # step reverses without contracting: at most half the previous one
-        dh_it[ix, iy] = hn - hp
-        h[ix, iy] = hn
+        if blisters && grp[ix, iy] != 0 # a blister cell: damped with its blister (limit_blister_steps!, ice_uplift.jl), which reads its last step in dh_it
+            h[ix, iy] = hn
+        else
+            d, dl = hn - hp, dh_it[ix, iy]
+            d * dl < 0 && abs(d) > abs(dl) / 2 && (hn = hp + copysign(abs(dl) / 2, d)) # step reverses without contracting: at most half the previous one
+            dh_it[ix, iy] = hn - hp
+            h[ix, iy] = hn
+        end
     end
     return
 end
@@ -333,10 +337,12 @@ damping never binds; it binds only where the iteration cycles, at a kink of the 
 outflow face, or a face whose flow reverses), and there it brackets the root and halves the bracket each iteration,
 as bisection does (seen on Drang Drung at dt = 24 h: a cell just below the bed whose Newton step from W = b empties three
 quarters of the gap, and from there refills it, every iteration; without it Greenland's dry floor does not converge). The
-previous steps (`s.dh_it`) are zeroed at the start of each step.
+previous steps (`s.dh_it`) are zeroed at the start of each step. With `grp` (nonzero on the cells of an uplift blister)
+those cells take the regime and outflow stops only and keep their previous step in `s.dh_it`, so that
+[`limit_blister_steps!`](@ref) damps each blister as a whole.
 """
-limit_head_step!(guard::PicardGuard, s::State, h_prev, p::ModelParameters; filled_cap::Bool = guard.filled_cap) =
-    guard.active ? (@parallel limit_head_step_kernel!(s.h, h_prev, s.dh_it, s.b, s.zb, s.po, s.stor, s.stor_up, p.rho_w, p.g, filled_cap, s.mask, guard.outflow_land, guard.outflow_ocean, s.db_x, s.db_y); s) : s
+limit_head_step!(guard::PicardGuard, s::State, h_prev, p::ModelParameters; filled_cap::Bool = guard.filled_cap, grp = nothing) =
+    guard.active ? (@parallel limit_head_step_kernel!(s.h, h_prev, s.dh_it, s.b, s.zb, s.po, s.stor, s.stor_up, p.rho_w, p.g, filled_cap, s.mask, guard.outflow_land, guard.outflow_ocean, s.db_x, s.db_y, grp === nothing ? s.h : grp, grp !== nothing); s) : s
 
 # Per GROUNDED cell: the head row's end-of-step water minus the water the fluxes and sources leave, W + dt (mdot/rho_w
 # + ieb - div q) less the change of its englacial water (e_v > 0, from be_old = State.b_e at the start of the step), as

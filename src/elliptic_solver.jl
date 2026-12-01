@@ -11,6 +11,8 @@ boundary faces ([`picard_guard`](@ref), `run.jl`), each from the kink of the hea
   the filled sheet, see [`picard_guard`](@ref)).
 - `outflow_land`, `outflow_ocean`: the stops at the head of an outflow-only face (`ModelParameters.outflow_only_land`,
   `outflow_only_ocean`).
+- `blisters`: the oscillation damping of an uplift blister as a whole ([`limit_blister_steps!`](@ref)), under
+  [`IceUplift`](@ref).
 
 The regime stops need no flag: they apply wherever a cell has cavity (`stor`) or uplift (`stor_up`) storage.
 `PicardGuard()` is inactive, the default of the solver loops when called outside a [`Simulation`](@ref).
@@ -20,8 +22,27 @@ struct PicardGuard
     filled_cap::Bool
     outflow_land::Bool
     outflow_ocean::Bool
+    blisters::Bool
 end
-PicardGuard() = PicardGuard(false, false, false, false)
+PicardGuard() = PicardGuard(false, false, false, false, false)
+
+"""
+$(TYPEDEF)
+
+Work space of [`limit_blister_steps!`](@ref), held by the [`PicardSolver`](@ref): `grp` marks the cells of the uplift
+blisters on the backend (1, else 0), `lab` numbers each cell's blister (0 outside), `cells` lists the cells of the
+blisters (linear indices) one blister after the other, the `k`-th from `starts[k]` to `starts[k+1] - 1`, and `stack`
+holds the search. `buf` keeps the host copies of the backend's fields (none on the CPU backends).
+"""
+struct BlisterWork{A <: AbstractArray}
+    grp::A
+    lab::Matrix{Int32}
+    cells::Vector{Int}
+    starts::Vector{Int}
+    stack::Vector{Int}
+    buf::Dict{Symbol, Array}
+end
+BlisterWork(h::AbstractArray) = BlisterWork(zero(h), zeros(Int32, size(h)), Int[], Int[], Int[], Dict{Symbol, Array}())
 
 """
 $(TYPEDSIGNATURES)
@@ -275,6 +296,7 @@ mutable struct PicardSolver{F <: AbstractFloat, LS <: AbstractLinearSolver, HR <
     delta_h::A    # change in head between iterations, for the Picard convergence check
     check_every::Int # convergence check forces a GPU->CPU sync (the reduction result has to reach the host for the `if`); only check every this many iterations rather than every one, trading a few possible extra (cheap, async) Picard iterations for fewer syncs -- see below
     atol::F # absolute tolerance on max|delta_h| [m]: > 0 replaces the relative check (head_converged), 0 = off (the default)
+    bw::BlisterWork{A} # the blisters of the current iterate, for limit_blister_steps! (ice_uplift.jl)
 end
 
 # Measured (both Threads and Metal, 32x32) check_every=1 having equal-or-lower
@@ -324,7 +346,7 @@ function PicardSolver(iters, tol, ls::AbstractLinearSolver, g::Grid; alpha = not
     h_old   = initialize_center_field(g)
     delta_h = initialize_center_field(g)
 
-    return PicardSolver(iters, floattype(tol), ls, false, 0, hr, h_prev, h_old, delta_h, check_every, floattype(atol))
+    return PicardSolver(iters, floattype(tol), ls, false, 0, hr, h_prev, h_old, delta_h, check_every, floattype(atol), BlisterWork(h_prev))
 end
 
 """
@@ -362,14 +384,17 @@ function elliptic_solver!(ps::PicardSolver, state::State, grid::Grid, p::ModelPa
     Picard_loop!(ps, state, grid, p, mt, kfs, sl; cnc, ds, gc, dt, h_old_set, wdt, guard)
 end
 
-# Stall damping of the Picard loops: when the largest head update has not fallen below its smallest value so far for
-# STALL_ITERS checks, the iteration is cycling (at a kink of the head rows that the per-cell limits of
+# Stall damping of the Picard loops: when the largest head update has not fallen below STALL_DROP times its smallest
+# value so far for STALL_ITERS checks, the iteration is cycling (at a kink of the head rows that the per-cell limits of
 # limit_head_step! do not catch, e.g. a block of filled cells whose heads move together), and the step factor halves,
-# down to MIN_STALL_FACTOR. A converging iteration never triggers it.
+# down to MIN_STALL_FACTOR. A converging iteration never triggers it, unless it shrinks by less than 10 % in 20 checks.
+# The drop keeps a cycle whose smallest update creeps down from passing as progress: on Helheim at 250 m, a cycle of
+# ten iterations over three cells set a new smallest update each time round, 0.1 % lower, and ran to the iteration cap.
 const STALL_ITERS = 20
+const STALL_DROP = 0.9
 const MIN_STALL_FACTOR = 1 / 8
 function stall_damping(ω, best, since, dh)
-    dh < best && return ω, dh, 0
+    dh < STALL_DROP * best && return ω, dh, 0
     since + 1 < STALL_ITERS && return ω, best, since + 1
     return max(ω / 2, MIN_STALL_FACTOR), dh, 0
 end
@@ -449,7 +474,9 @@ function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParame
         # Store previous head for convergence check
         @. ps.h_prev = s.h
 
-        Picard_iteration!(ps.ls, ps.hr, state, grid, p, mt, kfs, sl, ps.h_prev; cnc, ds, gc, ω, guard, dt, be_old = s.b_e) # run one linear solve to update h and the relevant fields
+        blisters = guard.active && guard.blisters && iter <= BLISTER_ITERS # the blisters damped as a whole (limit_blister_steps!, ice_uplift.jl)
+        guard.active && guard.blisters && iter == BLISTER_ITERS + 1 && fill!(s.dh_it, 0) # then each cell, started afresh as at the start of a step
+        Picard_iteration!(ps.ls, ps.hr, state, grid, p, mt, kfs, sl, ps.h_prev; cnc, ds, gc, ω, guard, dt, be_old = s.b_e, bw = blisters ? ps.bw : nothing) # run one linear solve to update h and the relevant fields
 
         @. ps.delta_h = s.h - ps.h_prev
 
@@ -519,15 +546,20 @@ $(TYPEDSIGNATURES)
 
 One Picard iteration: solves the linearized system for a new `h` ([`solve_elliptic_linear_system!`](@ref), with the
 englacial storage over `dt` from the start-of-step englacial water `be_old` when `p.e_v > 0`),
-optionally relaxes it ([`relax_h!`](@ref)), then refreshes every field that depends on the new `h`
+optionally relaxes it ([`relax_h!`](@ref)), limits it ([`limit_head_step!`](@ref), or [`limit_blister_steps!`](@ref)
+with the work space `bw` of the [`PicardSolver`](@ref)), then refreshes every field that depends on the new `h`
 via [`refresh_head_dependents!`](@ref) so the next iteration's linearization is consistent.
 """
-function Picard_iteration!(ls::AbstractLinearSolver, hr::AbstractHeadRelaxation, s::State, g::Grid, p::ModelParameters, mt::MeltTerms, kfs::AbstractKFaceScheme, sl::AbstractSlidingLaw, h_prev; cnc::AbstractCellNClamping = NoCellNClamping(), ds::AbstractDiffusionScheme = NoDiffusion(), gc::AbstractGapCoupling = ExplicitGapCoupling(), ω = 1, guard::PicardGuard = PicardGuard(), dt = 0, be_old = s.b_e)
+function Picard_iteration!(ls::AbstractLinearSolver, hr::AbstractHeadRelaxation, s::State, g::Grid, p::ModelParameters, mt::MeltTerms, kfs::AbstractKFaceScheme, sl::AbstractSlidingLaw, h_prev; cnc::AbstractCellNClamping = NoCellNClamping(), ds::AbstractDiffusionScheme = NoDiffusion(), gc::AbstractGapCoupling = ExplicitGapCoupling(), ω = 1, guard::PicardGuard = PicardGuard(), dt = 0, be_old = s.b_e, bw::Union{Nothing, BlisterWork} = nothing)
 
     solve_elliptic_linear_system!(ls, s, g, p, kfs, ds, gc, dt, be_old) # update the h field, including the -div(D*grad(b)) source term under WithDiffusion (ExplicitGapCoupling) and the englacial storage over dt from be_old (p.e_v > 0)
     relax_h!(hr, s, h_prev) # update the h field again according to the relaxation parameter, damp the raw Picard update before anything downstream of h is recomputed, so the next iteration's coefficients are consistent with the relaxed h
     ω < 1 && (@. s.h = h_prev + ω * (s.h - h_prev)) # stall damping of Picard_loop!, 1 unless the iteration stopped making progress; before the limits, so that a stop at a regime boundary stays exact
-    limit_head_step!(guard, s, h_prev, p) # the filled |dN| cap, regime and outflow stops, oscillation damping, as the guard says (unfilled_cavities.jl)
+    if bw === nothing
+        limit_head_step!(guard, s, h_prev, p) # the filled |dN| cap, regime and outflow stops, oscillation damping, as the guard says (unfilled_cavities.jl)
+    else
+        limit_blister_steps!(bw, guard, s, g, h_prev, p, dt) # the same, with each uplift blister damped as a whole (ice_uplift.jl)
+    end
 
     refresh_head_dependents!(s, g, p, mt, kfs, sl; cnc, ds, gc)
 

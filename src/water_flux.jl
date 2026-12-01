@@ -199,8 +199,8 @@ compute_face_flux!(s::State, p::ModelParameters, kfs::AbstractKFaceScheme = Arit
 # face_weight), r = r(|dphi|/grad_blend). Where the donor is the thicker cell, K0 and w_f move with its head through its
 # share r of them; where it is the thinner one (or the other cell is not GROUNDED) K0 = K_d and w_f = w_d move whole
 # (share 1). The thinner cell's (1 - r) part on a face it does not feed is not linearized (its dF/dh has the opposite
-# sign there, which would break the M-matrix pattern), nor is r's dependence on dphi: both are iterated as plain fixed
-# points.
+# sign there, which would break the M-matrix pattern) and is iterated as a plain fixed point; r's dependence on dphi has
+# its own Newton term (blend_newton, below).
 # With the free-surface weight w(h) of the donor (free_surface_weight), K_d = c0 (1 + a w) W^3 and the face's
 # omega_f = omega (1 + o w_f) (a = fs_factor - 1, o = fs_omega - 1) move with the head too: per head of the donor, with
 # its share s,
@@ -228,26 +228,55 @@ end
     J = free_water_newton(Kd, Re, abs(g), Wd, dWd, om_f, omega, wd, dwd, fs_c, fs_o, nu, s)
     return hi ? J : -J
 end
+# The blend's own Newton term: below grad_blend the upwind share r(t), t = |dphi|/grad_blend, moves K0 and w_f with the
+# head gradient of the face. At fixed water thicknesses, with omega_f Re^2 + Re = K0 |dphi|/nu,
+#   d|q|/dr = (dK |dphi| - nu Re^2 omega o dw) / (1 + 2 omega_f Re),   dr/d|dphi| = 6 t (1 - t) / grad_blend,
+# dK = K_up - K_thin, dw = w_up - w_thin. Jg = d|q|/dr dr/d|dphi| [m^2/s] adds to the face's transmissivity in the head
+# rows, with the known part Jg dphi^k on the right-hand side, so it cancels at the converged head
+# (add_blend_newton!, linear_solver.jl). Without it the rows see K0 only, while the flux of a face with K_thin << K_up
+# and t << 1 grows as |dphi|^3, three times as steep: where such a face carries most of its cells' rows (the rim of an
+# uplift blister, where the head is flat and the water deep on one side), Picard overshoots by twice its update each
+# iteration (iteration factor -2, measured -1.997 on Helheim at 250 m). Jg >= 0 (a negative one would break the
+# M-matrix pattern; only the free-surface term can make it so).
+@inline function blend_newton(kfs::ImplicitUpwind, g, Re, Wa, Wb, ma, mb, wa, wb, c0, omega, fs_c, fs_o, nu)
+    gb = oftype(g, kfs.grad_blend)
+    (ma == GROUNDED && mb == GROUNDED && abs(g) < gb) || return zero(g)
+    Ka, Kb = c0 * (1 + fs_c * wa) * Wa^3, c0 * (1 + fs_c * wb) * Wb^3
+    dK = (g > 0 ? Kb : Ka) - min(Ka, Kb)
+    dw = (g > 0 ? wb : wa) - (Ka <= Kb ? wa : wb)
+    om_f = omega * (1 + fs_o * face_weight(kfs, zero(g), Ka, ma, Kb, mb, wa, wb, g))
+    t = abs(g) / gb
+    J = (dK * abs(g) - nu * Re^2 * omega * fs_o * dw) / (1 + 2 * om_f * Re) * 6t * (1 - t) / gb
+    return max(J, zero(J))
+end
 # Water thickness a face's Newton terms see: none for a shut gap (cell_K), so its transmissivity there is 0 as in K_x/K_y.
 @inline shut_W(W, shut, gap, b_min) = (shut && gap <= b_min) ? zero(W) : W
 
-@parallel_indices (ix, iy) function water_depth_newton_kernel!(Jw_x, Jw_y, K_x, K_y, Re_x, Re_y, dhdx, dhdy, b_w, dbw_dh, mask, c0, omega, kfs, fsw, dfsw_dh, fs_c, fs_o, nu, gap, b_min, shut)
+@parallel_indices (ix, iy) function water_depth_newton_kernel!(Jw_x, Jw_y, Jg_x, Jg_y, K_x, K_y, Re_x, Re_y, dhdx, dhdy, b_w, dbw_dh, mask, c0, omega, kfs, fsw, dfsw_dh, fs_c, fs_o, nu, gap, b_min, shut)
     nx, ny = size(b_w, 1), size(b_w, 2)
     if ix <= size(Jw_x, 1) && iy <= size(Jw_x, 2)
-        J = zero(omega)
+        J = Jg = zero(omega)
         if ix > 1 && ix <= nx && K_x[ix, iy] > 0 && dhdx[ix, iy] != 0
-            J = face_newton(kfs, dhdx[ix, iy], K_x[ix, iy], Re_x[ix, iy], shut_W(b_w[ix-1, iy], shut_face(shut, mask[ix-1, iy], mask[ix, iy]), gap[ix-1, iy], b_min), shut_W(b_w[ix, iy], shut_face(shut, mask[ix-1, iy], mask[ix, iy]), gap[ix, iy], b_min), dbw_dh[ix-1, iy], dbw_dh[ix, iy],
+            sh = shut_face(shut, mask[ix-1, iy], mask[ix, iy])
+            Wa, Wb = shut_W(b_w[ix-1, iy], sh, gap[ix-1, iy], b_min), shut_W(b_w[ix, iy], sh, gap[ix, iy], b_min)
+            J = face_newton(kfs, dhdx[ix, iy], K_x[ix, iy], Re_x[ix, iy], Wa, Wb, dbw_dh[ix-1, iy], dbw_dh[ix, iy],
                             mask[ix-1, iy], mask[ix, iy], fsw[ix-1, iy], fsw[ix, iy], dfsw_dh[ix-1, iy], dfsw_dh[ix, iy], c0, omega, fs_c, fs_o, nu)
+            Jg = blend_newton(kfs, dhdx[ix, iy], Re_x[ix, iy], Wa, Wb, mask[ix-1, iy], mask[ix, iy], fsw[ix-1, iy], fsw[ix, iy], c0, omega, fs_c, fs_o, nu)
         end
         Jw_x[ix, iy] = J
+        Jg_x[ix, iy] = Jg
     end
     if ix <= size(Jw_y, 1) && iy <= size(Jw_y, 2)
-        J = zero(omega)
+        J = Jg = zero(omega)
         if iy > 1 && iy <= ny && K_y[ix, iy] > 0 && dhdy[ix, iy] != 0
-            J = face_newton(kfs, dhdy[ix, iy], K_y[ix, iy], Re_y[ix, iy], shut_W(b_w[ix, iy-1], shut_face(shut, mask[ix, iy-1], mask[ix, iy]), gap[ix, iy-1], b_min), shut_W(b_w[ix, iy], shut_face(shut, mask[ix, iy-1], mask[ix, iy]), gap[ix, iy], b_min), dbw_dh[ix, iy-1], dbw_dh[ix, iy],
+            sh = shut_face(shut, mask[ix, iy-1], mask[ix, iy])
+            Wa, Wb = shut_W(b_w[ix, iy-1], sh, gap[ix, iy-1], b_min), shut_W(b_w[ix, iy], sh, gap[ix, iy], b_min)
+            J = face_newton(kfs, dhdy[ix, iy], K_y[ix, iy], Re_y[ix, iy], Wa, Wb, dbw_dh[ix, iy-1], dbw_dh[ix, iy],
                             mask[ix, iy-1], mask[ix, iy], fsw[ix, iy-1], fsw[ix, iy], dfsw_dh[ix, iy-1], dfsw_dh[ix, iy], c0, omega, fs_c, fs_o, nu)
+            Jg = blend_newton(kfs, dhdy[ix, iy], Re_y[ix, iy], Wa, Wb, mask[ix, iy-1], mask[ix, iy], fsw[ix, iy-1], fsw[ix, iy], c0, omega, fs_c, fs_o, nu)
         end
         Jw_y[ix, iy] = J
+        Jg_y[ix, iy] = Jg
     end
     return
 end
@@ -257,9 +286,10 @@ $(TYPEDSIGNATURES)
 
 [`ImplicitUpwind`](@ref) method: the face fluxes from the donor's water thickness at the end of the step
 ([`compute_b_w_iterate!`](@ref), from the current head iterate and the gap coupling `gc`), blended towards the thinner
-cell's where the head gradient is below `kfs.grad_blend`, and the Newton coefficients `s.Jw_x`/`s.Jw_y` of
-their dependence on the donor's head through that depth (`water_depth_newton_kernel!`), which the head
-rows add (`add_water_depth_newton!`, `linear_solver.jl`).
+cell's where the head gradient is below `kfs.grad_blend`, the Newton coefficients `s.Jw_x`/`s.Jw_y` of
+their dependence on the donor's head through that depth (`water_depth_newton_kernel!`) and `s.Jg_x`/`s.Jg_y` of their
+dependence on the head gradient through the blend (`blend_newton`), which the head rows add
+(`add_water_depth_newton!`, `add_blend_newton!`, `linear_solver.jl`).
 
 # Notes
 
@@ -274,7 +304,7 @@ function compute_face_flux!(s::State, p::ModelParameters, kfs::ImplicitUpwind, g
     compute_free_surface_weight!(s, p)
     bh = held_gap!(s, p, gc) # the gap close_shut_gaps tests, the one the head rows read
     @parallel compute_face_flux_kernel!(s.K_x, s.K_y, s.q_x, s.q_y, s.Re_x, s.Re_y, s.b_w, s.mask, s.dhdx, s.dhdy, s.valid_x, s.valid_y, p.g / (12 * p.nu), p.nu, p.omega, kfs, s.dhdx, s.dhdy, s.fsw, p.fs_factor - 1, p.fs_omega - 1, bh, p.b_min, p.close_shut_gaps)
-    @parallel water_depth_newton_kernel!(s.Jw_x, s.Jw_y, s.K_x, s.K_y, s.Re_x, s.Re_y, s.dhdx, s.dhdy, s.b_w, s.dbw_dh, s.mask, p.g / (12 * p.nu), p.omega, kfs, s.fsw, s.dfsw_dh, p.fs_factor - 1, p.fs_omega - 1, p.nu, bh, p.b_min, p.close_shut_gaps)
+    @parallel water_depth_newton_kernel!(s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, s.K_x, s.K_y, s.Re_x, s.Re_y, s.dhdx, s.dhdy, s.b_w, s.dbw_dh, s.mask, p.g / (12 * p.nu), p.omega, kfs, s.fsw, s.dfsw_dh, p.fs_factor - 1, p.fs_omega - 1, p.nu, bh, p.b_min, p.close_shut_gaps)
     return s
 end
 

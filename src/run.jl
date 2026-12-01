@@ -434,7 +434,7 @@ function picard_guard(sim::Simulation)
     p = sim.p
     filled_cap = sim.gcp isa ConsistentGapCoupling && !(p.e_v > 0 && sim.cf isa FilledCavities && sim.up isa NoUplift)
     active = sim.cf isa UnfilledCavities || sim.up isa IceUplift || filled_cap || p.outflow_only_land || p.outflow_only_ocean || sim.kfs isa ImplicitUpwind
-    return PicardGuard(active, filled_cap, p.outflow_only_land, p.outflow_only_ocean)
+    return PicardGuard(active, filled_cap, p.outflow_only_land, p.outflow_only_ocean, sim.up isa IceUplift)
 end
 
 """

@@ -909,6 +909,23 @@ end
     return
 end
 
+# Under ImplicitUpwind the blend's Newton term (blend_newton, water_flux.jl): the outflow of P through a face moves with
+# the head difference across it by Jg/dx^2 on top of the face's K/dx^2, so the row takes Jg/dx^2 (h_P - h_nb) and its known
+# part Jg/dx^2 (h_P^k - h_nb^k) on the right-hand side, which cancel at the converged head. Jg >= 0 and is nonzero only
+# between two GROUNDED cells, so the matrix keeps its M-matrix sign pattern. Val{false}: nothing, compiled away.
+@inline add_blend_newton!(::Val{false}, nzval, rhs, row, idxP, idxE, idxW, idxN, idxS, Jg_x, Jg_y, h, ix, iy, nx, ny, dx2, dy2) = nothing
+
+@inline function add_blend_newton!(::Val{true}, nzval, rhs, row, idxP, idxE, idxW, idxN, idxS, Jg_x, Jg_y, h, ix, iy, nx, ny, dx2, dy2)
+    dP = zero(eltype(rhs)); acc = zero(eltype(rhs)); hP = h[ix, iy]
+    ix < nx && (a = Jg_x[ix+1, iy] / dx2; a > 0 && (dP += a; nzval[idxE[ix, iy]] -= a; acc += a * (hP - h[ix+1, iy])))
+    ix > 1  && (a = Jg_x[ix, iy] / dx2;   a > 0 && (dP += a; nzval[idxW[ix, iy]] -= a; acc += a * (hP - h[ix-1, iy])))
+    iy < ny && (a = Jg_y[ix, iy+1] / dy2; a > 0 && (dP += a; nzval[idxN[ix, iy]] -= a; acc += a * (hP - h[ix, iy+1])))
+    iy > 1  && (a = Jg_y[ix, iy] / dy2;   a > 0 && (dP += a; nzval[idxS[ix, iy]] -= a; acc += a * (hP - h[ix, iy-1])))
+    nzval[idxP[ix, iy]] += dP
+    rhs[row] += acc
+    return
+end
+
 # The same Newton terms for MatrixFreeLinearSystem, whose couplings aE/aW/aN/aS are stored positive (the matvec
 # subtracts them), so a neighbour donor's -J on the matrix entry is +J on the coupling.
 @inline add_water_depth_newton_mf!(::Val{false}, aP, aE, aW, aN, aS, rhs, row, Jw_x, Jw_y, h, ix, iy, nx, ny, dx, dy) = nothing
@@ -940,12 +957,25 @@ end
     return
 end
 
+@inline add_blend_newton_mf!(::Val{false}, aP, aE, aW, aN, aS, rhs, row, Jg_x, Jg_y, h, ix, iy, nx, ny, dx2, dy2) = nothing
+
+@inline function add_blend_newton_mf!(::Val{true}, aP, aE, aW, aN, aS, rhs, row, Jg_x, Jg_y, h, ix, iy, nx, ny, dx2, dy2)
+    dP = zero(eltype(rhs)); acc = zero(eltype(rhs)); hP = h[ix, iy]
+    ix < nx && (a = Jg_x[ix+1, iy] / dx2; a > 0 && (dP += a; aE[ix, iy] += a; acc += a * (hP - h[ix+1, iy])))
+    ix > 1  && (a = Jg_x[ix, iy] / dx2;   a > 0 && (dP += a; aW[ix, iy] += a; acc += a * (hP - h[ix-1, iy])))
+    iy < ny && (a = Jg_y[ix, iy+1] / dy2; a > 0 && (dP += a; aN[ix, iy] += a; acc += a * (hP - h[ix, iy+1])))
+    iy > 1  && (a = Jg_y[ix, iy] / dy2;   a > 0 && (dP += a; aS[ix, iy] += a; acc += a * (hP - h[ix, iy-1])))
+    aP[ix, iy] += dP
+    rhs[row] += acc
+    return
+end
+
 # Every assembly kernel here is launched with an explicit (1:nx, 1:ny) range
 # (`@parallel (1:g.nx, 1:g.ny) kernel!(...)`): ParallelStencil otherwise infers the
 # range from the elementwise max size over ALL array arguments, and the flat
 # length-(nx*ny) nzval/rhs vectors would make that (nx*ny, ny) -- nx*ny^2
 # iterations, almost all failing the bounds check (measured 19x slower at 512x512).
-@parallel_indices (ix, iy) function update_SALS_elliptic_kernel!(dsrc_dh, mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
+@parallel_indices (ix, iy) function update_SALS_elliptic_kernel!(dsrc_dh, mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, Jg_x, Jg_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
 
     nx, ny = size(mask, 1), size(mask, 2)
 
@@ -1038,6 +1068,7 @@ end
                             dirichlet_rhs
                 add_sheet_top_source!(rhs, row, aE, aW, aN, aS, db_x, db_y, ix, iy) # SheetTopPotential: the known part of -div(K grad(b)), zero otherwise
                 add_water_depth_newton!(newton_on, nzval, rhs, row, idxP, idxE, idxW, idxN, idxS, Jw_x, Jw_y, h, ix, iy, nx, ny, dx, dy) # ImplicitUpwind: Newton terms of the donors' water thicknesses, nothing otherwise
+                add_blend_newton!(newton_on, nzval, rhs, row, idxP, idxE, idxW, idxN, idxS, Jg_x, Jg_y, h, ix, iy, nx, ny, dx2, dy2) # ImplicitUpwind: Newton terms of the blend, nothing otherwise
             end
         end
 
@@ -1069,7 +1100,7 @@ function update_SALS_elliptic!(sals::SparseAssembledLinearSystem, s::State, g::G
     fill!(nzval, 0)
     fill!(rhs, 0)
 
-    @parallel (1:g.nx, 1:g.ny) update_SALS_elliptic_kernel!(s.dsrc_dh, s.mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
+    @parallel (1:g.nx, 1:g.ny) update_SALS_elliptic_kernel!(s.dsrc_dh, s.mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
 
     return
 
@@ -1081,7 +1112,7 @@ end
 # stored as the raw positive face transmissivities -- stencil_matvec_kernel!
 # below applies the minus sign when it uses them, matching the sign
 # convention update_SALS_elliptic_kernel! bakes directly into nzval.
-@parallel_indices (ix, iy) function update_MFLS_elliptic_kernel!(dsrc_dh, mask, aP, aE, aW, aN, aS, rhs, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
+@parallel_indices (ix, iy) function update_MFLS_elliptic_kernel!(dsrc_dh, mask, aP, aE, aW, aN, aS, rhs, zb, h, K_x, K_y, A_visc, N, lc, mdot, melt_open, beta, abs_ub, ieb, dx2, dy2, p_atm, rho_w, rho_sw, rho_i, ggrav, n, n_minus_1, b, b_min, b_max, D_x, D_y, diffusion_on, po, N_min, N_max, stor, db_x, db_y, stor_up, Jw_x, Jw_y, Jg_x, Jg_y, newton_on, dx, dy, W, gc, bump, b_next, db_next, be_old, e_v, dt)
 
     nx, ny = size(mask, 1), size(mask, 2)
 
@@ -1150,6 +1181,7 @@ end
                             dirichlet_rhs
                 add_sheet_top_source!(rhs, row, aE_ij, aW_ij, aN_ij, aS_ij, db_x, db_y, ix, iy) # SheetTopPotential: the known part of -div(K grad(b)), zero otherwise
                 add_water_depth_newton_mf!(newton_on, aP, aE, aW, aN, aS, rhs, row, Jw_x, Jw_y, h, ix, iy, nx, ny, dx, dy) # ImplicitUpwind: Newton terms of the donors' water thicknesses, nothing otherwise
+                add_blend_newton_mf!(newton_on, aP, aE, aW, aN, aS, rhs, row, Jg_x, Jg_y, h, ix, iy, nx, ny, dx2, dy2) # ImplicitUpwind: Newton terms of the blend, nothing otherwise
             end
         end
 
@@ -1174,7 +1206,7 @@ function update_MFLS_elliptic!(mfls::MatrixFreeLinearSystem, s::State, g::Grid, 
     fill!(mfls.aS, 0)
     fill!(mfls.rhs, 0)
 
-    @parallel (1:g.nx, 1:g.ny) update_MFLS_elliptic_kernel!(s.dsrc_dh, s.mask, mfls.aP, mfls.aE, mfls.aW, mfls.aN, mfls.aS, mfls.rhs, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
+    @parallel (1:g.nx, 1:g.ny) update_MFLS_elliptic_kernel!(s.dsrc_dh, s.mask, mfls.aP, mfls.aE, mfls.aW, mfls.aN, mfls.aS, mfls.rhs, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
 
     return
 

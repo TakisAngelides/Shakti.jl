@@ -71,13 +71,36 @@
             @test abs(J) ≈ (q1 - q0) / δ rtol = 1e-4
         end
 
-        @testset "head matrix is the Jacobian of the row residual (laminar, $(nameof(typeof(gc)))$(isempty(fs) ? "" : ", free surface"))" for (gc, fs) in
-                ((ExplicitGapCoupling(), (;)), (ConsistentGapCoupling(), (;)), (ExplicitGapCoupling(), (fs_factor = 4.0, fs_blend = 2.0)))
+        @testset "blend Newton term is d|q|/dr dr/d|dphi| (omega = $omega)" for omega in (0.0, 0.01)
+            # One face between two GROUNDED cells, the thicker one the donor: at fixed water thicknesses the flux moves with
+            # |dphi| through K0 = K_thin + (K_up - K_thin) r(|dphi|) besides the K0 |dphi| the head rows hold already.
+            kfs = ImplicitUpwind(grad_blend = 1e-2)
+            c0, nu = 9.81 / (12 * 1.787e-6), 1.787e-6
+            Wa, Wb = 0.02, 0.05 # b, the higher-potential cell, is the thicker one
+            Ka, Kb = c0 * Wa^3, c0 * Wb^3
+            q(r, g) = (K0 = Ka + (Kb - Ka) * r; x = K0 * g / nu; omega == 0 ? nu * x : nu * (sqrt(1 + 4 * omega * x) - 1) / (2 * omega))
+            for g in (1e-3, 4e-3, 7e-3)
+                r = Shakti.upwind_share(kfs, g)
+                Re = q(r, g) / nu
+                Jg = Shakti.blend_newton(kfs, g, Re, Wa, Wb, Shakti.GROUNDED, Shakti.GROUNDED, 0.0, 0.0, c0, omega, 0.0, 0.0, nu)
+                δ = 1e-7 * g
+                Jfd = (q(Shakti.upwind_share(kfs, g + δ), g) - q(Shakti.upwind_share(kfs, g - δ), g)) / (2δ)
+                @test Jg > 0
+                @test Jg ≈ Jfd rtol = 1e-5
+                # the donor the thinner cell: K0 moves with the head gradient no more, and the term is 0
+                @test Shakti.blend_newton(kfs, -g, Re, Wa, Wb, Shakti.GROUNDED, Shakti.GROUNDED, 0.0, 0.0, c0, omega, 0.0, 0.0, nu) == 0
+            end
+        end
+
+        @testset "head matrix is the Jacobian of the row residual (laminar, $(nameof(typeof(gc)))$(isempty(fs) ? "" : ", free surface")$(kf isa String ? "" : ", inside the blend"))" for (gc, fs, kf) in
+                ((ExplicitGapCoupling(), (;), "implicit_upwind"), (ConsistentGapCoupling(), (;), "implicit_upwind"), (ExplicitGapCoupling(), (fs_factor = 4.0, fs_blend = 2.0), "implicit_upwind"),
+                 (ExplicitGapCoupling(), (;), ImplicitUpwind(grad_blend = 1.0)), (ExplicitGapCoupling(), (fs_factor = 4.0, fs_blend = 2.0), ImplicitUpwind(grad_blend = 1.0)))
             # laminar: the transmissivity depends on the head only through the water thickness (more input: laminar flow carries more,
             # and both regimes are wanted). Under ConsistentGapCoupling the filled cells' water thickness is the gap scheme's G(N(h)) too.
             # The free-surface ramp over twice the gap puts every unfilled cell inside it (e = zb - h < b), where the weight moves
-            # with the head, and keeps d|q|/dh > 0 (no clamp).
-            sim = ramp(omega = 0.0, m_mmd = 50.0, gc = gc, fs = fs)
+            # with the head, and keeps d|q|/dh > 0 (no clamp). grad_blend = 1 puts every face of the ramp (head gradient about 0.02)
+            # inside the blend, where the upwind share r moves with the head gradient too (blend_newton).
+            sim = ramp(omega = 0.0, m_mmd = 50.0, gc = gc, fs = fs, kface = kf, solver = :lu)
             for _ in 1:3
                 step!(sim)
             end
@@ -372,6 +395,56 @@
             @test !Shakti.PicardGuard().active
             s0 = copy(Array(s.h)); Shakti.limit_head_step!(Shakti.PicardGuard(), s, typeof(s.h)(s0 .+ 1e4), sim.p)
             @test Array(s.h) == s0                                     # an inactive guard limits nothing
+        end
+
+        @testset "uplift blisters: found, and damped as a whole" begin
+            sim = ramp(up = IceUplift())
+            step!(sim)
+            s, g, p, dt = sim.state, sim.grid, sim.p, sim.dt[]
+            guard = Shakti.picard_guard(sim)
+            @test guard.blisters && !Shakti.picard_guard(ramp()).blisters
+            zb = Array(s.zb)
+            ho = zb .+ Array(s.po) ./ (p.rho_w * p.g)
+            hp = min.(Array(s.h), ho .- 1)                                   # nothing uplifted
+            for i in (10, 11, 12, 20); hp[i, 2] = ho[i, 2] + 1e-2; end       # but three neighbours and a lone cell
+            hp[13, 2] = (zb[13, 2] + ho[13, 2]) / 2                           # filled
+            Kx, Ky = fill(1e-3, size(s.K_x)), fill(1e-3, size(s.K_y))       # K dt/dx^2 = 3.6e-4
+            Kx[13, 2] = Kx[31, 2] = 10.0                                      # K dt/dx^2 = 3.6: cell 13 joins 12, and 30 joins 31
+            copyto!(s.K_x, Kx); copyto!(s.K_y, Ky)
+            bw = Shakti.BlisterWork(s.h)
+            ng = Shakti.label_blisters!(bw, hp, zb, Array(s.po), Array(s.stor_up), Array(s.mask), Kx, Ky, p.rho_w * p.g, dt / g.dx^2, dt / g.dy^2)
+            blister = [CartesianIndex(i, 2) for i in 10:13]
+            @test ng == 1 && sort(bw.cells) == LinearIndices(hp)[blister]
+            @test bw.lab[20, 2] == 0 && bw.lab[30, 2] == 0 && bw.lab[31, 2] == 0 # a lone uplifted cell, and cells with none uplifted, are no blister
+            function limited(step, last) # the blister's and the lone cell's steps after the limit, and the steps kept for the next iteration
+                h, dl = copy(hp), zeros(size(hp))
+                for (c, sc, lc) in zip(blister, step, last); h[c] += sc; dl[c] = lc; end
+                h[20, 2] += step[1]; dl[20, 2] = last[1]
+                copyto!(s.h, h); copyto!(s.dh_it, dl)
+                Shakti.limit_blister_steps!(bw, guard, s, g, typeof(s.h)(hp), p, dt)
+                hn, dn = Array(s.h), Array(s.dh_it)
+                return [hn[c] - hp[c] for c in blister], hn[20, 2] - hp[20, 2], [dn[c] for c in blister]
+            end
+            δ = 1e-3
+            step, last = [-δ, -δ, -δ, 0.1δ], fill(δ, 4)
+            d, dlone, dl = limited(step, last)     # a reversal longer than half the last step: cut to half its length, as one vector
+            @test d ≈ sqrt(sum(abs2, last) / (4 * sum(abs2, step))) .* step && dl ≈ d # (cell by cell the first three would be halved)
+            @test dlone ≈ -δ / 2                   # the lone cell on its own
+            d, dlone, _ = limited(step, -last)     # no reversal: untouched
+            @test d ≈ step && dlone ≈ -δ
+            d, _, _ = limited(0.4 .* step, last)   # a reversal shorter than half the last step: untouched
+            @test d ≈ 0.4 .* step
+        end
+
+        @testset "stall damping: a creeping cycle stalls, a converging iteration does not" begin
+            function factor(updates)
+                ω, best, since = 1.0, Inf, 0
+                for dh in updates; ω, best, since = Shakti.stall_damping(ω, best, since, dh); end
+                return ω
+            end
+            creeping = [0.999^(k ÷ 10) * (0.2 + mod(k, 10) / 10) for k in 0:Shakti.STALL_ITERS] # a cycle of ten, its smallest update 0.1 % lower each time round
+            @test factor(creeping) == 1 / 2
+            @test factor([0.98^k for k in 0:200]) == 1                                         # 2 % less every check
         end
 
         @testset "Picard guard: resolved from the kinks it protects, not the K-face scheme" begin
