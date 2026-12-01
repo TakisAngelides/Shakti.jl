@@ -34,13 +34,14 @@ iterates. `grad_blend = 0` is the plain upwind face.
 The face's weight ``w_f`` in ``\omega_f`` ([Face flux](@ref FaceFlux)) blends the same way. The Newton term of a face
 ([Newton terms of the donors](@ref DonorNewtonTerms)) is the derivative of its flux in the upstream cell's head. It is
 the whole term where the upstream cell is the thinner one, since ``K_f`` and ``w_f`` are then its own, and ``r`` times
-it where the upstream cell is the thicker one. The thinner cell's remaining part and the dependence of ``r`` on the
-head are iterated as plain fixed points, because linearizing them would put positive entries off the diagonal. Both
-cells of the face read the same flux, so no water is created or lost.
+it where the upstream cell is the thicker one. The thinner cell's remaining part is iterated as a plain fixed point,
+because linearizing it would put positive entries off the diagonal. The dependence of ``r`` on the head gradient is
+linearized ([Newton terms of the donors](@ref DonorNewtonTerms)). Its term only adds to the coupling of the face, so the
+entries off the diagonal stay negative. Both cells of the face read the same flux, so no water is created or lost.
 
 On Helheim at 500 m (``\Delta t`` = 30 min, the default variant, from day 270 of a year) the plain upwind face,
 ``g_b = 0``, takes over 100 iterates per step and does not always converge within 200. With ``g_b = 10^{-4}`` a step
-takes about 13. A larger ``g_b`` saves a few more iterates, about 11 at ``10^{-2}``, but moves the converged state
+takes about 5. A larger ``g_b`` saves no more iterates, about 5 at ``10^{-2}`` too, and moves the converged state
 further from the upwind one. On the ice sheets, whose head gradients are often below ``10^{-3}``, ``N/p_o`` moves
 from that at ``g_b = 0`` by up to 0.018 at ``g_b = 10^{-3}``, against 0.004 at ``10^{-4}``, after a year.
 
@@ -110,9 +111,10 @@ After each linear solve the change of the head goes through three stages.
 1. An optional relaxation, off by default. `UnderHeadRelaxation(alpha)` takes only a fraction
    ``0 < \alpha < 1`` of each change, ``h^{(k+1)} \leftarrow \alpha h^{(k+1)} + (1-\alpha) h^{(k)}``.
    `AndersonHeadRelaxation` instead combines the last few changes to extrapolate the next iterate.
-2. A stall damping. If the largest change has not fallen below its smallest value so far for 20 iterates, the
-   iteration is cycling, and all changes are scaled by a factor ``\omega_s``. The factor is halved each time this
-   happens, down to ``\tfrac18``. Both of these stages come before the limits, so that a step stopped at a regime
+2. A stall damping. If the largest change has not fallen below 0.9 times its smallest value so far for 20
+   iterates, the iteration is cycling, and all changes are scaled by a factor ``\omega_s``. A cycle can set a new
+   smallest value at every turn by a fraction of a percent, so only a drop of at least a tenth counts as progress.
+   The factor is halved each time this happens, down to ``\tfrac18``. Both of these stages come before the limits, so that a step stopped at a regime
    boundary lands exactly on it.
 3. Limits, cell by cell and in the order below. Here ``\epsilon = \max(10^{-6} b,\, 64\,\mathrm{eps}(|z_b| + 1))``
    is a small step inside a regime, with ``b`` the start-of-step gap and ``\mathrm{eps}(x)`` the floating-point
@@ -145,6 +147,18 @@ The limits are these.
 - An update that reverses the previous one by more than half of it is cut to half. Near a root Newton steps shrink
   faster than that, so the limit does not bind there. At a kink it brackets the root and halves the bracket at
   every iterate, as bisection does.
+- Under `IceUplift`, in the first 20 iterates of a step, the cells of an uplift blister take the previous limit
+  together instead of one by one. A blister is a group of uplifted cells, joined across faces between two uplifted
+  cells and across faces with ``K_f \Delta t/\Delta x^2 > 1``, whose head difference drains within the step. Its
+  transmissivity is so large that the heads of its cells differ by only ``10^{-9}`` to ``10^{-7}`` m, while each
+  iterate moves the head of the whole blister by ``10^{-6}`` to ``10^{-5}`` m. Cut cell by cell, the steps of some
+  of its cells are halved and those of others are not, so the cut leaves head differences up to 100 times those
+  that carry the blister's flux. The next iterate reverses the flux this sends through the blister, and the
+  iteration cycles. The changes of the blister's cells are therefore taken as one vector. If it reverses the
+  blister's previous change and is longer than half of it, every cell's change is scaled by the same factor, so that
+  the vector is half as long as the previous one. The blister then moves as a whole and keeps its head differences.
+  After 20 iterates each cell is limited on its own again, from a zero previous change, so a step whose blisters
+  keep cycling still converges.
 
 The limits act on the extrapolated first iterate of a step too, except the cap on filled cells
 ([The first iterate](@ref FirstIterate)).

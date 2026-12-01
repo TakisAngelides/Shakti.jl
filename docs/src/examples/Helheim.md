@@ -68,5 +68,5 @@ Wall times are on the [Performance](@ref) page.
 * The original equations keep the gap full of water. Where melt cannot fill it, `p_w` goes far
   below zero and `N/p_o` reaches 30. The defaults leave that gap partly empty with `p_w = 0`, so
   `N ≤ p_o` everywhere, and the gap there closes below ``10^{-3}`` m instead of holding at `b_min`, which the original Shakti sets at ``10^{-3}`` m.
-* The defaults cost more: more than ten Picard iterations a step at the end against one for the
-  original equations.
+* The defaults cost a little more, 2.3 Picard iterations a step on average over the 90 days against
+  1.3 for the original equations. At the end both take one.

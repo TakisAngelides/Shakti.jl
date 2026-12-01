@@ -411,7 +411,7 @@ An iterate ``k \to k+1`` does five things.
    that step 4 stopped just inside a new regime takes the formula of that regime in the next solve. The unfilled
    and uplifted formulas are already linear in ``h``. The filled one is linearized about ``h^{(k)}_P``,
    ``\mathcal{W}_P(h) \approx \mathcal{W}_P(h^{(k)}) + (\mathrm d\mathcal{W}_P/\mathrm dh)(h^{(k)})\,(h - h^{(k)})``.
-2. Under `"implicit_upwind"`, add the Newton terms of the donors' water thickness
+2. Under `"implicit_upwind"`, add the Newton terms of the donors' water thickness and of the blend share
    ([Newton terms of the donors](@ref DonorNewtonTerms)).
 3. Solve the sparse five-point system for ``h^{(k+1)}`` with the linear solver
    ([the tutorial](@ref "8. Solvers")).
@@ -545,8 +545,25 @@ J_f = \frac{r}{1 + 2\omega_f\mathrm{Re}_f} \left[ K_{0,d} |(\nabla\hat{h})_f|
   - \nu\, \omega\, o\, \mathrm{Re}_f^2\, \frac{\mathrm dw_d}{\mathrm dh_d} \right] ,
 ```
 
-the derivative of the flux in ``h_d`` at a fixed head gradient. The thinner cell's part and the dependence of ``r``
-on the head are not linearized. They are iterated as fixed points.
+the derivative of the flux in ``h_d`` at a fixed head gradient. The thinner cell's part is not linearized. It is
+iterated as a fixed point.
+
+Below ``g_b`` the share ``r`` also changes with the head gradient, and so does the flux. Where the donor is the cell
+with the larger transmissivity, a steeper gradient gives the face more of the donor's transmissivity, so its flux grows
+faster than the gradient. The head rows take this derivative too,
+
+```math
+J^g_f = \frac{(K_{0,d} - K_{0,\mathrm{thin}})\, |(\nabla\hat{h})_f| - \nu\, \omega\, o\, \mathrm{Re}_f^2\, (w_d - w_\mathrm{thin})}{1 + 2\omega_f\mathrm{Re}_f}\,
+  \frac{\mathrm dr}{\mathrm d|(\nabla\hat{h})_f|} ,
+\qquad \frac{\mathrm dr}{\mathrm d|(\nabla\hat{h})_f|} = \frac{6t(1 - t)}{g_b} ,
+```
+
+the derivative of the flux in the head gradient through ``r``, with ``t = |(\nabla\hat{h})_f|/g_b``. It is 0 from
+``g_b`` on and where the donor is the cell with the smaller transmissivity, since ``r`` then no longer changes the
+face. Each row adds ``J^g_f/\Delta x^2`` to the face's coupling and the same term at ``h^{(k)}`` to its right-hand side,
+so the two cancel at the converged head. A negative ``J^g_f``, which only the free-surface term can give, is set to 0,
+so the coupling only grows and the matrix keeps the sign pattern below. Without ``J^g_f`` the iteration overshoots
+next to uplift blisters by twice its update each iterate.
 
 ``J_f`` is also 0 where the face carries no flux, where the donor is not grounded and where
 ``\mathrm d\mathcal{W}_d/\mathrm dh_d = 0``. With ``J_f \ge 0`` the matrix keeps the sign pattern of an
