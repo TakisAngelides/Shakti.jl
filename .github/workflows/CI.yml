@@ -25,6 +25,7 @@ jobs:
       matrix:
         version:
           - '1.12'
+          - '1'
           - 'pre'
         os:
           - ubuntu-latest
