@@ -155,6 +155,8 @@ geo
 | `limit_freeze_on` | - | `true` | floors the melt rate at the freeze-on the gap can absorb this step (`freeze_on_capacity!`, step 12), so freezing never takes `b` below `b_min` or more water than a cell holds; `false` lets the melt rate freeze as much as the energy balance asks |
 | `outflow_only_land` | - | `true` | `LAND` outlets let water out, never in. `ShaktiSheet(original = true)` (step 7) sets both to `false` |
 | `outflow_only_ocean` | - | `true` | the same for `OCEAN` outlets; `false` could help to model tidal intrusion |
+| `close_shut_gaps` | - | `false` | a `GROUNDED` cell whose gap is held at `b_min` passes no water to its grounded neighbours (zero transmissivity on its side of those faces); its faces to `OCEAN` and `LAND` stay open. Without it the head rows of such cells can go singular on ice sheets (ANT-4KM, day 240); the one-way Antarctic and Greenland runs at 4 and 2 km set it to `true` |
+| `melt_newton` | - | `false` | under `"implicit_upwind"`, adds the melt opening's response to a cell's own head to the slope ``\mathrm{d}W/\mathrm{d}h``, which the Picard iteration otherwise closes one iterate late. Not needed for convergence on the ice sheets |
 =#
 p = ModelParameters();
 
@@ -273,7 +275,7 @@ step 8 solves in every Picard iteration.
 
 | `k_face_choice` | Face value | Head matrix | Time step | Notes |
 |:----------------|:-----------|:------------|:----------|:------|
-| `"implicit_upwind"` | ``K`` of the upwind cell (the one the water flows out of), at the water thickness ``W`` of the *end* of the step | non-symmetric: the iteration is Newton's method in ``W`` and adds the derivative of each face flux with respect to the water thickness of its upwind cell | any | needs `LUDirectSolver` or `CUDSSDirectSolver` (`:general`) or `BiCGStabIterativeSolver`. With `FilledCavities`, `NoUplift`, `ExplicitGapScheme` (step 9) and the default gap coupling it warns: the explicit gap update overshoots the water thicknesses that set the transmissivity of the faces, so use `FullyImplicitGapScheme`. The other three choices have no such warning |
+| `"implicit_upwind"` | ``K`` of the upwind cell (the one the water flows out of), at the water thickness ``W`` of the *end* of the step | non-symmetric: the iteration is Newton's method in ``W`` and adds the derivative of each face flux with respect to the water thickness of its upwind cell, and, near a flow divide, with respect to the head gradient through the blend share of the face ([Newton terms of the donors](@ref DonorNewtonTerms)) | any | needs `LUDirectSolver` or `CUDSSDirectSolver` (`:general`) or `BiCGStabIterativeSolver`. With `FilledCavities`, `NoUplift`, `ExplicitGapScheme` (step 9) and the default gap coupling it warns: the explicit gap update overshoots the water thicknesses that set the transmissivity of the faces, so use `FullyImplicitGapScheme`. The other three choices have no such warning |
 | `"upwind"` | the same, but at the water thickness of the *start* of the step | symmetric, so Cholesky and CG are allowed | ``\Delta t < \Delta x\, W / (3 \lvert q \rvert)``, minutes at 100 m | the water thickness is then explicit in time. Warns with `UnfilledCavities` or `IceUplift` |
 | `"arithmetic"` | mean of the two cells | symmetric | - | default with `FilledCavities` and `NoUplift`. Refused with `UnfilledCavities` or `IceUplift`, where it creates water |
 | `"harmonic"` | harmonic mean of the two cells, which is lower than the arithmetic mean where one cell has a small ``K`` | symmetric | - | same restriction as `"arithmetic"` |

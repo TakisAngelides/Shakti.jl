@@ -1165,7 +1165,11 @@ and the melt opening of one step, grow as ``\Delta t/\Delta x``. When one step o
 cell holds in water, the head iteration stops converging. On Felden et al. (2023) Fig. 4 with `GlaDS2Sheet()` and
 gap diffusion, 1-h steps run at ``\Delta x = 0.125`` m (0.47 m of opening per step against 0.15 m of closure) but
 fail at ``\Delta x = 0.0625`` m on day 19 (0.65 to 0.9 m per step), and 30-min steps run there. Refining the grid
-near such an outlet needs a proportionally shorter step. For uniform ``\mathbf{q}`` and ``\nabla\hat{h}`` the two ``x`` faces of a cell contribute
+near such an outlet needs a proportionally shorter step. Without gap diffusion the whole channel stays unfilled, and
+`AdaptiveTimeStep` with ``\Delta t_{\min} = 56.25`` s and ``\Delta t_{\max} = 1`` h runs it at all three resolutions of
+Felden et al. (2023) Fig. 4. The unfilled channel cells have ``N = p_o`` whatever water they hold, so a cell with more
+water does not close more slowly than its neighbours, and the channel spreads over two to four cells instead of one.
+With `FilledCavities()` the same setup gives a one-cell channel within 0.5 % of SUHMO. For uniform ``\mathbf{q}`` and ``\nabla\hat{h}`` the two ``x`` faces of a cell contribute
 ``q_x \partial_x\hat{h}`` and the two ``y`` faces ``q_y \partial_y\hat{h}``, so the sum gives
 ``\mathbf{q}\cdot\nabla\hat{h}`` exactly. Summed over all cells, the power of every face is counted once, so no
 heat is lost or created. Since ``q_f = -K_f (\nabla\hat{h})_f``, every face product
