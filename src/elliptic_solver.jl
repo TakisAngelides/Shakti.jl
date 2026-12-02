@@ -418,7 +418,10 @@ where the head rows conserve exactly `b_w` ([`ImplicitUpwind`](@ref), [`Consiste
 [`UnfilledCavities`](@ref), see `water_check_dt` in `run.jl`). The head test alone passes wherever a limit of
 [`limit_head_step!`](@ref) stops the iterate, since the head then hardly moves, although the rows are not solved
 there: on a thin-ice slab (1-day steps) such steps created and destroyed up to 100 times the melt (code guide, pitfalls).
-The test also does not depend on the elevation of the bed, as the relative head test does.
+The test also does not depend on the elevation of the bed, as the relative head test does. Both tests also ask that no
+`GROUNDED` cell's budget fall below `-WATER_DRY_TOL` = 1e-6 m, water the floor `W >= 0` of [`update_water_budget!`](@ref)
+would create: a nearly dry cell that passes `atol` with a negative budget (Greenland 2 km, 1e-4 m under `atol = 1e-3`)
+otherwise created water no unconverged step accounted for.
 """
 # The water test asks for no less than WATER_TOL of the cell's own terms. The fallback asks for no less than WATER_TOL_FLOOR
 # of all its terms: the iterates it must reject are off by 0.1 to 1 (a stop of limit_head_step!), while a solved step
@@ -428,6 +431,7 @@ The test also does not depend on the elevation of the bed, as the relative head 
 const WATER_TOL = 1e-3
 const WATER_TOL_FLOOR = 1e-2
 const WATER_STRICT_CHECKS = 10
+const WATER_DRY_TOL = 1e-6
 function water_converged(ps::PicardSolver, s::State, g::Grid, p::ModelParameters, gc::AbstractGapCoupling, wdt; strict::Bool = true)
     wdt > 0 || return true
     T = eltype(ps.delta_h)
@@ -436,7 +440,9 @@ function water_converged(ps::PicardSolver, s::State, g::Grid, p::ModelParameters
     @parallel water_budget_residual_kernel!(ps.delta_h, guard, s.mask, s.W, s.q_x, s.q_y, s.mdot, s.melt_open, s.ieb, g.dx, g.dy, floattype(wdt), p.rho_w, s.b, s.h, s.zb, s.po, s.N,
                                             s.stor, s.stor_up, p.b_min, p.b_max, p.g, gc, s.beta, s.abs_ub, s.A_visc, p.rho_i, p.n_minus_1_exp, s.bump, s.b_next, s.b_e, p.e_v)
     r_max = mapreduce(abs, max, ps.delta_h; init = zero(eltype(ps.delta_h)))
-    return ps.atol > 0 ? r_max < ps.atol : r_max < max(rtol, 100 * eps(T))
+    (ps.atol > 0 ? r_max < ps.atol : r_max < max(rtol, 100 * eps(T))) || return false
+    @parallel water_deficit_kernel!(ps.delta_h, s.mask, s.W, s.q_x, s.q_y, s.mdot, s.ieb, g.dx, g.dy, floattype(wdt), p.rho_w, s.h, s.b_e, s.zb, s.po, s.stor, s.stor_up, p.e_v, p.g)
+    return maximum(ps.delta_h) < T(WATER_DRY_TOL)
 end
 
 """

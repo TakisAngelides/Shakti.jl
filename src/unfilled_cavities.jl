@@ -369,15 +369,30 @@ limit_head_step!(guard::PicardGuard, s::State, h_prev, p::ModelParameters; fille
     return
 end
 
+# The water a GROUNDED cell's budget leaves it at the end of the step, W + dt (mdot/rho_w + ieb - div q) - db_e, before the
+# floor W >= 0 of update_water_budget!.
+@inline function budget_water(ix, iy, W, q_x, q_y, mdot, ieb, dx, dy, dt, rho_w, h, be_old, zb, po, stor, stor_up, e_v, ggrav)
+    div = (q_x[ix+1, iy] - q_x[ix, iy]) / dx + (q_y[ix, iy+1] - q_y[ix, iy]) / dy
+    db_e = englacial_water(e_v, h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav) - be_old[ix, iy]
+    return W[ix, iy] + dt * (mdot[ix, iy] / rho_w + ieb[ix, iy] - div) - db_e
+end
+
 @parallel_indices (ix, iy) function update_water_budget_kernel!(W, mask, b, q_x, q_y, mdot, ieb, dx, dy, dt, rho_w, h, be_old, zb, po, stor, stor_up, e_v, ggrav)
     if ix <= size(W, 1) && iy <= size(W, 2)
         if mask[ix, iy] == GROUNDED
-            div = (q_x[ix+1, iy] - q_x[ix, iy]) / dx + (q_y[ix, iy+1] - q_y[ix, iy]) / dy
-            db_e = englacial_water(e_v, h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav) - be_old[ix, iy]
-            W[ix, iy] = max(zero(dt), W[ix, iy] + dt * (mdot[ix, iy] / rho_w + ieb[ix, iy] - div) - db_e)
+            W[ix, iy] = max(zero(dt), budget_water(ix, iy, W, q_x, q_y, mdot, ieb, dx, dy, dt, rho_w, h, be_old, zb, po, stor, stor_up, e_v, ggrav))
         else
             W[ix, iy] = b[ix, iy]
         end
+    end
+    return
+end
+
+# The water the floor W >= 0 of update_water_budget! would create in each GROUNDED cell at the current fluxes, 0 elsewhere
+# (water_converged).
+@parallel_indices (ix, iy) function water_deficit_kernel!(r, mask, W, q_x, q_y, mdot, ieb, dx, dy, dt, rho_w, h, be_old, zb, po, stor, stor_up, e_v, ggrav)
+    if ix <= size(r, 1) && iy <= size(r, 2)
+        r[ix, iy] = mask[ix, iy] == GROUNDED ? max(zero(dt), -budget_water(ix, iy, W, q_x, q_y, mdot, ieb, dx, dy, dt, rho_w, h, be_old, zb, po, stor, stor_up, e_v, ggrav)) : zero(dt)
     end
     return
 end

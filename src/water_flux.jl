@@ -117,9 +117,17 @@ end
 # end-of-step gap its update gives at the current N (scheme_water, as the head rows), written to State.b_next, which
 # SchemeGapUpdate does not otherwise use. scheme_head_terms reads the same array, so a cell keeps a flat row exactly
 # where its faces are closed.
+# Only a nearly dry cell is shut: one whose start-of-step water W is at most SHUT_WATER. A cell with more water is reported
+# open (a held gap above b_min), whatever its gap. An uplift layer lifts the ice off a gap held at b_min (Antarctica 8 km,
+# day 320: gap 1.06e-6 m under 2.7 m of water at N = 0), and the end-of-step gap at the current N crossed b_min between
+# Picard iterations, so the cell's faces switched between closed and the transmissivity of 2.7 m of water (dt div q
+# between 0 and 33 m) and the loop never converged (Greenland 4 km: 4 to 22 mm of water, dt down to 3000 s). W is the
+# start-of-step water, fixed within the step, so the test cannot switch between iterations.
+const SHUT_WATER = 1e-4
 @parallel_indices (ix, iy) function held_gap_kernel!(bh, b, W, mask, b_min, b_max, gc, bump, melt_open, beta, abs_ub, A_visc, N, rho_i, n_minus_1)
     if ix <= size(bh, 1) && iy <= size(bh, 2)
-        bh[ix, iy] = mask[ix, iy] == GROUNDED ? min(b[ix, iy], scheme_water(cell_gap(gc, bump[ix, iy]), b[ix, iy], W[ix, iy], b_min, b_max, melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], rho_i, n_minus_1)) : b[ix, iy]
+        g = mask[ix, iy] == GROUNDED ? min(b[ix, iy], scheme_water(cell_gap(gc, bump[ix, iy]), b[ix, iy], W[ix, iy], b_min, b_max, melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], rho_i, n_minus_1)) : b[ix, iy]
+        bh[ix, iy] = W[ix, iy] > SHUT_WATER ? max(g, 2 * b_min, floatmin(g)) : g
     end
     return
 end

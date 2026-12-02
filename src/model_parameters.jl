@@ -143,8 +143,10 @@ creep slope (the clamp holds the gap) has a head row of that size, numerically s
 its own budget (`closed_cell_head`, `linear_solver.jl`). Under the elliptic scheme's `SchemeGapUpdate` the held gap is
 the lower of the start-of-step gap and the end-of-step gap its update gives at the current `N` (`held_gap!`,
 `water_flux.jl`, written to `State.b_next`), and the head row of such a cell keeps the flat slope of its clamped update
-(`scheme_head_terms`), so the faces and the rows see the same cells. Leave it off where `b_min` is large enough to
-conduct (the original sheet's `1e-3`).
+(`scheme_head_terms`), so the faces and the rows see the same cells. Only a nearly dry cell is shut, one whose water at
+the start of the step is at most `SHUT_WATER` = 1e-4 m: an uplift layer can lift the ice off a gap held at `b_min`, and its
+faces then switched between closed and the transmissivity of its water between Picard iterations. Leave it off where
+`b_min` is large enough to conduct (the original sheet's `1e-3`).
 
 `outflow_only_land` and `outflow_only_ocean` (default `true`) let a `LAND` or `OCEAN` face pass water out of the grounded
 ice only. A face whose fixed head lies above the cell's is closed (`compute_face_masks!`, `mask.jl`).
