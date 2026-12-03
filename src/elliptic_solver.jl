@@ -380,8 +380,8 @@ regularized Coulomb law, linear law, or prescribed by the user. The `ds` keyword
 channel-wall diffusion coefficient `D` is refreshed every Picard iteration ([`WithDiffusion`](@ref) recomputes it
 from the current `q`/`∇h`/`∇P_w`; `NoDiffusion` skips it entirely).
 """
-function elliptic_solver!(ps::PicardSolver, state::State, grid::Grid, p::ModelParameters, mt::MeltTerms, kfs::AbstractKFaceScheme, sl::AbstractSlidingLaw; cnc::AbstractCellNClamping = NoCellNClamping(), ds::AbstractDiffusionScheme = NoDiffusion(), gc::AbstractGapCoupling = ExplicitGapCoupling(), dt = 0, h_old_set::Bool = false, wdt = 0, guard::PicardGuard = PicardGuard())
-    Picard_loop!(ps, state, grid, p, mt, kfs, sl; cnc, ds, gc, dt, h_old_set, wdt, guard)
+function elliptic_solver!(ps::PicardSolver, state::State, grid::Grid, p::ModelParameters, mt::MeltTerms, kfs::AbstractKFaceScheme, sl::AbstractSlidingLaw; cnc::AbstractCellNClamping = NoCellNClamping(), ds::AbstractDiffusionScheme = NoDiffusion(), gc::AbstractGapCoupling = ExplicitGapCoupling(), dt = 0, h_old_set::Bool = false, wdt = 0, wtol = WATER_TOL, guard::PicardGuard = PicardGuard())
+    Picard_loop!(ps, state, grid, p, mt, kfs, sl; cnc, ds, gc, dt, h_old_set, wdt, wtol, guard)
 end
 
 # Stall damping of the Picard loops: when the largest head update has not fallen below STALL_DROP times its smallest
@@ -407,7 +407,7 @@ water thickness from its head row ([`compute_b_w_iterate!`](@ref)'s, with the cu
 leave it, `W + dt (mdot/rho_w + ieb - div q)` (`W` the water at the start of the step) less the change of its englacial water
 (`p.e_v > 0`, from `s.b_e`) ([`update_water_budget!`](@ref)), or to `atol` metres of water when `atol > 0`. Relative, the
 residual is measured against the cell's own terms (its water then and before, and `dt` times its sources), to `tol` but
-no less than `WATER_TOL` = 1e-3, and passes as well within 100 eps of the sum of the magnitudes of all its terms, its face
+no less than `wtol` (`WATER_TOL` = 1e-3; 0 under [`FilledCavities`](@ref), see `water_test_tol` in `run.jl`), and passes as well within 100 eps of the sum of the magnitudes of all its terms, its face
 fluxes as well (the scale of the balance's round-off). The face fluxes are left out of the scale on purpose: a cell the water
 flows through carries many times its own input, and on a free-surface layer (`fs_factor = 4`, `fs_omega = 2`,
 millimetres of water) a head 1e-5 m off upstream changed the flux of a face by 1 % and the cell's water by a third of its
@@ -432,10 +432,10 @@ const WATER_TOL = 1e-3
 const WATER_TOL_FLOOR = 1e-2
 const WATER_STRICT_CHECKS = 10
 const WATER_DRY_TOL = 1e-6
-function water_converged(ps::PicardSolver, s::State, g::Grid, p::ModelParameters, gc::AbstractGapCoupling, wdt; strict::Bool = true)
+function water_converged(ps::PicardSolver, s::State, g::Grid, p::ModelParameters, gc::AbstractGapCoupling, wdt; strict::Bool = true, wtol = WATER_TOL)
     wdt > 0 || return true
     T = eltype(ps.delta_h)
-    rtol = T(max(ps.tol, strict ? WATER_TOL : WATER_TOL_FLOOR))
+    rtol = T(max(ps.tol, strict ? wtol : WATER_TOL_FLOOR))
     guard = ps.atol > 0 ? -one(T) : strict ? 100 * eps(T) / rtol : one(T)
     @parallel water_budget_residual_kernel!(ps.delta_h, guard, s.mask, s.W, s.q_x, s.q_y, s.mdot, s.melt_open, s.ieb, g.dx, g.dy, floattype(wdt), p.rho_w, s.b, s.h, s.zb, s.po, s.N,
                                             s.stor, s.stor_up, p.b_min, p.b_max, p.g, gc, s.beta, s.abs_ub, s.A_visc, p.rho_i, p.n_minus_1_exp, s.bump, s.b_next, s.b_e, p.e_v)
@@ -458,7 +458,7 @@ does, and keeps `b_e` from the last step), the loop starts it here: `ps.h_old = 
 water at that head ([`store_englacial_water!`](@ref)), and solves SUHMO's gap at that head ([`solve_gap_iterate!`](@ref));
 under `step!` the refresh of `prepare_head_solve!` has solved it already.
 """
-function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParameters, mt::MeltTerms, kfs::AbstractKFaceScheme, sl::AbstractSlidingLaw; cnc::AbstractCellNClamping = NoCellNClamping(), ds::AbstractDiffusionScheme = NoDiffusion(), gc::AbstractGapCoupling = ExplicitGapCoupling(), dt = 0, h_old_set::Bool = false, wdt = 0, guard::PicardGuard = PicardGuard())
+function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParameters, mt::MeltTerms, kfs::AbstractKFaceScheme, sl::AbstractSlidingLaw; cnc::AbstractCellNClamping = NoCellNClamping(), ds::AbstractDiffusionScheme = NoDiffusion(), gc::AbstractGapCoupling = ExplicitGapCoupling(), dt = 0, h_old_set::Bool = false, wdt = 0, wtol = WATER_TOL, guard::PicardGuard = PicardGuard())
 
     s = state
     p.e_v > 0 && !(dt > 0) && error("Picard_loop!: p.e_v > 0 needs the time step dt > 0 of its englacial storage")
@@ -497,7 +497,7 @@ function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParame
             ω, best, since = stall_damping(ω, best, since, delta_h_max)
             h_max = mapreduce(abs, max, s.h; init = zero(eltype(s.h)))
             if head_converged(delta_h_max, h_max, ps.tol, ps.atol)
-                water_converged(ps, s, grid, p, gc, wdt; strict = wmiss < WATER_STRICT_CHECKS) || (wmiss += 1; continue) # the head stands still but a row is not solved: a stop of limit_head_step!, or a flux off by more than the head test sees
+                water_converged(ps, s, grid, p, gc, wdt; strict = wmiss < WATER_STRICT_CHECKS, wtol) || (wmiss += 1; continue) # the head stands still but a row is not solved: a stop of limit_head_step!, or a flux off by more than the head test sees
                 ps.converged = true
                 ps.last_iter = iter
                 return

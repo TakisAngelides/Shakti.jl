@@ -572,15 +572,23 @@ melt input for the current time was already refreshed by [`step!`](@ref)).
 """
 function step_h!(hs::PicardHeadScheme, sim::Simulation)
     elliptic_solver!(hs.ps, sim.state, sim.grid, sim.p, sim.mt, sim.kfs, sim.sl; cnc = sim.cnc, ds = sim.ds, gc = gap_coupling_terms(sim), dt = sim.dt[], h_old_set = true,
-                     wdt = water_check_dt(sim), guard = picard_guard(sim))
+                     wdt = water_check_dt(sim), wtol = water_test_tol(sim), guard = picard_guard(sim))
 end
 
-# The time step for the water test of the Picard loop (water_converged, elliptic_solver.jl), 0 where it does not apply: the
-# head rows conserve exactly the transmissivity's water thickness b_w only under ImplicitUpwind with ConsistentGapCoupling, and
-# the water at the start of the step (W) is budgeted with these rows only under UnfilledCavities; a binding N clamp's held rows conserve
-# nothing. Under IceUplift with UnfilledCavities N is in [0, po] already, so a floor at or below 0 and no cap never binds.
-water_check_dt(sim::Simulation) = sim.kfs isa ImplicitUpwind && sim.gcp isa ConsistentGapCoupling && sim.cf isa UnfilledCavities &&
+# The time step for the water test of the Picard loop (water_converged, elliptic_solver.jl), 0 where it does not apply. The
+# head rows store the end-of-step water of the gap update only under ConsistentGapCoupling. Under UnfilledCavities the
+# transmissivity's water thickness b_w follows the head only under ImplicitUpwind, and the water at the start of the step (W)
+# is budgeted with these rows. Under FilledCavities W is the water the gap update left, which the rows store whatever the face
+# scheme. Without the test, the head test alone let the original sheet with the consistent coupling (bowl test, 6 h steps)
+# stop after one iteration and lose 4e-4 of its input next to the outlet. A binding N clamp's held rows conserve nothing.
+# Under IceUplift with UnfilledCavities N is in [0, po] already, so a floor at or below 0 and no cap never binds.
+water_check_dt(sim::Simulation) = sim.gcp isa ConsistentGapCoupling && (sim.cf isa FilledCavities || sim.kfs isa ImplicitUpwind) &&
                                   N_clamps_inactive(sim) ? sim.dt[] : zero(sim.dt[])
+# The floor of the water test's relative tolerance (water_converged). Under UnfilledCavities the budget keeps the residual of
+# a converged step in W (W - b), so WATER_TOL = 1e-3 of a cell's own terms suffices. Under FilledCavities W is the gap
+# update's water, so the residual is water created or lost, and the test asks for the Picard tolerance itself: with
+# WATER_TOL the original sheet with the consistent coupling still lost 3e-6 of its input (bowl test, 6 h steps).
+water_test_tol(sim::Simulation) = sim.cf isa FilledCavities ? zero(WATER_TOL) : WATER_TOL
 function N_clamps_inactive(sim::Simulation)
     lo, hi = N_clamp_range(sim.cnc)
     lo, hi = max(lo, sim.p.N_min), min(hi, sim.p.N_max)

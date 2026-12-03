@@ -185,6 +185,9 @@
             @test Shakti.water_check_dt(sim) == sim.dt[]
             @test Shakti.water_check_dt(glads(ModelParameters(e_v = 0.0, N_min = 0.0))) > 0
             @test Shakti.water_check_dt(glads(p0; uplift = NoUplift(), cell_N_clamping = CellNClamping(Dict((3, 3) => (0.0, Inf))))) == 0 # N < 0 possible: binds
+            # the filled sheet under the consistent coupling: its rows store the gap update's water, so the water test applies
+            @test Shakti.water_check_dt(glads(p0; sheet = ShaktiSheet())) == sim.dt[]
+            @test Shakti.water_check_dt(glads(p0; sheet = ShaktiSheet(), gap_coupling = ExplicitGapCoupling())) == 0
             @test_logs make_sim(FilledCavities(); kface = "arithmetic") # the filled sheet takes any clamp
             @test Simulation(grid, State(grid), 1, floattype(dt), ModelParameters(e_v = 0.0, N_min = 1e3), ConstantMeltInput(), sl; gap_scheme = ExplicitGapScheme(),
                              cavity_filling = FilledCavities(), uplift = NoUplift(), ps = PicardSolver(5, floattype(1e-6), CholeskyDirectSolver(grid), grid)) isa Simulation

@@ -383,8 +383,8 @@ be ``p_o - p_w``.
 
 Where a clamp binds, the water of the row no longer follows its head, so the water test of
 [Picard iteration](@ref PicardIteration) is used only where no clamp can bind. With unfilled cavities and uplift,
-``N`` already lies in ``[0, p_o]``, so the clamps that remain allowed never bind and the test stays on. With
-unfilled cavities but no uplift, ``p_w`` can exceed ``p_o`` and ``N`` can fall below 0, so even a floor at 0 can
+``N`` already lies in ``[0, p_o]``, so the clamps that remain allowed never bind and the test stays on. Without
+uplift, ``p_w`` can exceed ``p_o`` and ``N`` can fall below 0, so even a floor at 0 can
 bind. Any finite floor then switches the water test off, whether it binds or not.
 
 ## [Picard iteration](@id PicardIteration)
@@ -585,9 +585,11 @@ early. With Anderson acceleration the test uses the accelerator's own residual i
 
 The head test alone is not enough, for two reasons. Relative to the largest head, ``10^{-6}`` is 4.5 mm on a bed
 at 4500 m, too loose where a millimetre of head is a millimetre of water. And where a limit holds an iterate
-almost still, the head test passes although the row is not solved. Under `"implicit_upwind"` faces,
-`ConsistentGapCoupling` and `UnfilledCavities` (the defaults), with no ``N`` clamp that can bind
-([Clamps on the effective pressure](@ref ClampsOnN)), the water must therefore balance as well. In every grounded
+almost still, the head test passes although the row is not solved. Under `ConsistentGapCoupling`, with
+`"implicit_upwind"` faces or `FilledCavities`, and with no ``N`` clamp that can bind
+([Clamps on the effective pressure](@ref ClampsOnN)), the water must therefore balance as well. Under
+`FilledCavities` the rows store the water the gap update leaves whatever the face rule. Under `UnfilledCavities`
+they follow the head only with `"implicit_upwind"` faces. In every grounded
 cell the residual
 
 ```math
@@ -596,7 +598,8 @@ r_P = \mathcal{W}_P(h^{(k+1)}) + b_{e,P}^{(k+1)} - W_P^{(m)} - b_{e,P}^{(m)}
 ```
 
 is the change of the total water thickness over the step minus the water that the sources and the face fluxes
-bring. It must satisfy ``|r_P| < \epsilon_w\, \Sigma_P`` with ``\epsilon_w = \max(\epsilon_h, 10^{-3})`` and
+bring. It must satisfy ``|r_P| < \epsilon_w\, \Sigma_P`` with ``\epsilon_w = \max(\epsilon_h, 10^{-3})`` under
+`UnfilledCavities`, ``\epsilon_w = \epsilon_h`` under `FilledCavities`, and
 
 ```math
 \Sigma_P = \mathcal{W}_P(h^{(k+1)}) + \left| b_{e,P}^{(k+1)} - b_{e,P}^{(m)} \right| + W_P^{(m)}
@@ -609,6 +612,12 @@ change its water thickness by a large fraction of that input. The residual ``r_P
 between two water thicknesses at the end of the step, the one the head gives through ``\mathcal{W}_P`` and the
 one the budget of [Water and the budget](@ref WaterAndBudget) gives. Where the test passes, the head and the
 budget agree on the water of the cell.
+
+The two sheets need different ``\epsilon_w``. Under `UnfilledCavities` the residual of a converged step stays in
+``W - b`` and creates no water, so ``10^{-3}`` of the cell's own terms is enough. Under `FilledCavities` the water
+thickness is the one the gap update leaves, so the residual is water created or lost, and the test asks for the
+head tolerance itself. With ``10^{-3}``, the original sheet with `ConsistentGapCoupling` still lost
+``3 \times 10^{-6}`` of its input in the bowl test at 6 h steps, and ``10^{-8}`` with ``\epsilon_h``.
 
 Two exceptions keep the test from failing on round-off and next to uplift blisters. A cell also passes when
 ``|r_P|`` is within 100 machine epsilons of the sum of all its terms, fluxes included. And after ten iterates
