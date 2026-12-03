@@ -155,7 +155,7 @@ geo
 | `limit_freeze_on` | - | `true` | floors the melt rate at the freeze-on the gap can absorb this step (`freeze_on_capacity!`, step 12), so freezing never takes `b` below `b_min` or more water than a cell holds; `false` lets the melt rate freeze as much as the energy balance asks |
 | `outflow_only_land` | - | `true` | `LAND` outlets let water out, never in. `ShaktiSheet(original = true)` (step 7) sets both to `false` |
 | `outflow_only_ocean` | - | `true` | the same for `OCEAN` outlets; `false` could help to model tidal intrusion |
-| `close_shut_gaps` | - | `false` | a `GROUNDED` cell whose gap is held at `b_min` passes no water to its grounded neighbours (zero transmissivity on its side of those faces); its faces to `OCEAN` and `LAND` stay open. Without it the head rows of such cells can go singular on ice sheets (ANT-4KM, day 240); the one-way Antarctic and Greenland runs at 4 and 2 km set it to `true` |
+| `close_shut_gaps` | - | `false` | a nearly dry `GROUNDED` cell (water at the start of the step at most `1e-4` m) whose gap is held at `b_min` passes no water to its grounded neighbours (zero transmissivity on its side of those faces); its faces to `OCEAN` and `LAND` stay open. Without it the head rows of such cells can go singular on ice sheets (ANT-4KM, day 240); the one-way Antarctic and Greenland runs at 4 and 2 km set it to `true` |
 | `melt_newton` | - | `false` | under `"implicit_upwind"`, adds the melt opening's response to a cell's own head to the slope ``\mathrm{d}W/\mathrm{d}h``, which the Picard iteration otherwise closes one iterate late. Not needed for convergence on the ice sheets |
 =#
 p = ModelParameters();
@@ -335,11 +335,11 @@ ps = PicardSolver(200, 1e-8, ls, grid)          # the same, positional
 | Argument | Default | Meaning |
 |:---------|:--------|:--------|
 | `iters` | `500` | the largest number of Picard iterations per step. A step that does not converge within it is counted in `unconverged` (step 11) and warns |
-| `tol` | `1e-6` | relative tolerance. The iteration stops when the largest head change of an iteration, divided by the largest head, is below `tol` |
+| `tol` | `1e-6` | relative tolerance. The iteration stops when the largest head change of an iteration, divided by the largest head, is below `tol`. On the default sheet a second test on the water also has to pass: each grounded cell's water from its head row must match the water its fluxes and sources leave it, to `tol` but no less than `1e-3` of the cell's own terms, and no cell's budget may fall below `-1e-6` m ([Convergence tests](@ref ConvergenceTests)) |
 | `ls` | - | the linear solver of the table below |
 | `grid` | - | the grid of step 2 |
 | `alpha` | `nothing` | under-relaxation in `(0, 1]`. The new head is `alpha` times the solve plus `1 - alpha` times the previous iterate. Use `alpha < 1` when the iteration stalls or oscillates; it needs more iterations. `nothing` is no relaxation |
-| `atol` | `0` | absolute tolerance [m of head]. If `> 0` it replaces `tol`: stops when the largest head change is below `atol`. Useful because the relative test depends on the elevation of the glacier, about 4.5 km on Drang Drung |
+| `atol` | `0` | absolute tolerance [m]. If `> 0` it replaces `tol`: stops when the largest head change is below `atol` metres, and the water test asks for `atol` metres of water. Useful because the relative test depends on the elevation of the glacier, about 4.5 km on Drang Drung |
 | `check_every` | `1` | test convergence every this many iterations. Each test needs a GPU-to-CPU transfer, so a larger value can save time on a GPU |
 
 ### Linear solvers
