@@ -2,7 +2,7 @@
 
 The winter base state of Helheim Glacier, East Greenland, from the ISSM Shakti setup of
 [Sommers2023](@cite): their mesh, geometry, ice hardness and inverted friction coefficient,
-rasterized onto a 500 m grid. 90 days of 30-minute steps, with the defaults and with the original
+rasterized onto a 500 m grid. One year of 30-minute steps, with the defaults and with the original
 Shakti equations. The loader is `load_helheim` in `docs/make_figures.jl`, which also makes the figure;
 the input files are in `docs/src/examples/input/Helheim`.
 
@@ -45,7 +45,7 @@ tol = 1e-6                                # Picard tolerance
 ps = PicardSolver(max_iter, tol, CUDSSDirectSolver(grid; structure = :general), grid)   # LUDirectSolver(grid) on CPU
 
 # Run
-nsteps = 4320                             # 90 days
+nsteps = 17520                            # 1 year
 dt = 1800.0                               # 30 minutes (s)
 output = ["N", "b", "Re", "po"]           # fields written to file
 observer = IOObserver(output, [0, nsteps], NetCDFFileWriter(), "helheim.nc")
@@ -58,15 +58,15 @@ For the original equations, add `b_min = 1e-3` to the parameters and `sheet = Sh
 
 | Run | Grid | Grounded | Steps | `N/p_o` | Mean `N` | Max `b` | Max `Re` |
 |---|---|---|---|---|---|---|---|
-| defaults | 134 x 104 | 8 199 | 4320 x 30 min | 0 to 1 | 0.74 MPa | 0.29 m | 3 300 |
-| Shakti | 134 x 104 | 8 199 | 4320 x 30 min | -0.02 to 31.6 | 0.84 MPa | 0.29 m | 4 300 |
+| defaults | 134 x 104 | 8 199 | 17520 x 30 min | 0 to 1 | 0.75 MPa | 0.77 m | 3 200 |
+| Shakti | 134 x 104 | 8 199 | 17520 x 30 min | -0.02 to 32.3 | 0.84 MPa | 0.72 m | 4 800 |
 
 Wall times are on the [Performance](@ref) page.
 
-![Helheim, day 90](../figures/Helheim.png)
+![Helheim, day 365](../figures/Helheim.png)
 
 * The original equations keep the gap full of water. Where melt cannot fill it, `p_w` goes far
   below zero and `N/p_o` reaches 30. The defaults leave that gap partly empty with `p_w = 0`, so
   `N ≤ p_o` everywhere, and the gap there closes below ``10^{-3}`` m instead of holding at `b_min`, which the original Shakti sets at ``10^{-3}`` m.
-* The defaults cost a little more, 2.3 Picard iterations a step on average over the 90 days against
-  1.3 for the original equations. At the end both take one.
+* The defaults cost a little more, 1.8 Picard iterations a step on average over the year against
+  1.1 for the original equations. At the end both take one.

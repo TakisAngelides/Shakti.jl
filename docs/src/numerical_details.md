@@ -167,7 +167,8 @@ A converged head is a fixed point of the limited iteration, so the limits do not
 however, keep the step of an iterate tiny while the solve asks for a large one, at a regime or outflow stop or under
 the halving of reversed updates. The head test then passes although the cell does not balance its water. The water
 test of [Picard iteration](@ref PicardIteration) catches this, because it measures the water balance of the cell
-itself rather than the change of the head.
+itself rather than the change of the head. It also rejects a step in which a cell's budget would leave it with
+less than ``-10^{-6}`` m of water ([Convergence tests](@ref ConvergenceTests)).
 
 ## [The free-surface switch](@id FreeSurfaceSwitch)
 
@@ -533,7 +534,12 @@ constant. Closed cells and `OTHER_BASIN` and `FROZEN_BED` cells have identity ro
 The commonest such group on an ice sheet is a set of cells whose gaps are held at ``b_{\min}``, coupled to each
 other through faces of transmissivity ``b_{\min}^3 g/(12\nu)``. `ModelParameters(close_shut_gaps = true)` closes the
 side of each such cell on its faces to other grounded cells, so each one takes its head from its own budget. Its
-faces to `OCEAN` and `LAND` cells stay open, since they give the group its known head.
+faces to `OCEAN` and `LAND` cells stay open, since they give the group its known head. Only a nearly dry cell is
+closed, one whose water thickness at the start of the step is at most ``10^{-4}`` m (`SHUT_WATER`). An uplift layer
+can lift the ice off a gap held at ``b_{\min}``, and the gap the test sees, the end-of-step gap at the current
+``N``, can then cross ``b_{\min}`` between iterates. The faces of such a cell would switch between closed and the
+transmissivity of its water, and the iteration would not converge. The start-of-step water does not change within
+the step, so the test cannot switch.
 
 The Newton terms of `"implicit_upwind"` make the matrix non-symmetric. It keeps the sign pattern of an M-matrix,
 a positive diagonal and no positive entries off it, and stays non-singular under the same condition, but it is

@@ -97,7 +97,7 @@ Columns: ISSM (loaded from [Thota2026](@cite)), the ISSM reproduction (Shakti eq
     (see the bullets above). In ISSM's output nearly all cells sit at `b_min`, so this happens almost everywhere. The
     default sheet of Shakti.jl creates no water. Its cavity is `b_min` thick, and a cell is pressurized only once the melt has
     filled it. At `1e-3` the melt cannot fill a 1 mm cavity, so the cells stay partly empty at `p_w = 0` and
-    `N = p_o`: after two years every grounded cell is at `b_min`, 74 % have `p_w = 0`, mean `N` is 2.38 MPa and the
+    `N = p_o`: after one year every grounded cell is at `b_min`, 74 % have `p_w = 0`, mean `N` is 2.37 MPa and the
     correlation with ISSM is -0.70. Starting from the filled end state of the `1e-6` run makes no difference: the
-    water leaves and the cells do not fill again. At `1e-6` the cavity is 1 µm, the melt fills it, and the same two
-    years give a mean `N` of 0.63 MPa, a correlation of 0.78 and a water budget closed to `1e-16` of the input.
+    water leaves and the cells do not fill again. At `1e-6` the cavity is 1 µm, the melt fills it, and the same
+    year gives a mean `N` of 0.63 MPa, a correlation of 0.78 and a water budget closed to `1e-16` of the input.

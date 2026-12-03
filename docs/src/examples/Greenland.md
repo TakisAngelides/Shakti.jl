@@ -52,8 +52,10 @@ run!(sim)
 
 | Grid | Cells | Grounded | Steps | `N/p_o` | Mean `N` | Max `b` |
 |---|---|---|---|---|---|---|
-| 16 km | 106 x 181 | 6 612 | 365 x 1 day | 0 to 1 | 1.93 MPa | 0.30 m |
-| 8 km | 211 x 361 | 27 601 | 365 x 1 day | 0 to 1 | 1.86 MPa | 0.20 m |
+| 16 km | 106 x 181 | 7 632 | 365 x 1 day | 0 to 1 | 1.85 MPa | 1.7 m |
+| 8 km | 211 x 361 | 29 724 | 365 x 1 day | 0 to 1 | 1.83 MPa | 2.4 m |
+
+The `N/p_o` range leaves out the grounded cells at the margin where `p_o = 0` (13 at 16 km, 90 at 8 km).
 
 Wall times are on the [Performance](@ref) page.
 

@@ -3,7 +3,8 @@
 #
 #   JULIA_LOAD_PATH="@:docs:@stdlib" julia -t 8 --project=. docs/make_figures.jl [key ...]
 #
-# Keys: Helheim DrangDrung Thwaites GrIS_16km GrIS_8km AIS_32km AIS_16km (no key = all). The ice-sheet
+# Keys: Helheim DrangDrung Thwaites GrIS_16km GrIS_8km GrIS_4km GrIS_2km AIS_32km AIS_16km AIS_8km AIS_4km
+# (no key = all). The ice-sheet
 # inputs are Yelmo restarts, listed in the local, git-ignored docs/figure_paths.jl as
 #   const YELMO_RUNS = [("GrIS_16km", "Greenland 16 km", "/path/to/yelmo_restart.nc"), ...]
 # SHAKTI_FIG_LS = "lu" (default) or "cudss" picks the linear solver; SHAKTI_FIG_OUT is where the NetCDF
@@ -243,27 +244,69 @@ end
 
 # ------------------------------------------------------------------------------------------------
 # One run: a fresh state from d, Picard with a direct solver, the last frame written to NetCDF
-function run_case(key, tag, d, p, sl, dt, nsteps; b0 = 1e-3, kw = (;))
+# SHAKTI_FIG_ADAPTIVE=1 steps with AdaptiveTimeStep over the same simulated time, starting at dt and growing up to
+# ADAPTIVE_DT_MAX (1 day; never below dt) while the Picard iteration converges fast, rejecting (and retrying with half
+# the step) every step whose Picard iteration does not converge; otherwise every step is dt
+const ADAPTIVE = get(ENV, "SHAKTI_FIG_ADAPTIVE", "0") == "1"
+const ADAPTIVE_DT_MAX = 86400.0
+# counts the accepted steps of an adaptive run (observe! runs once at the start and once after each accepted step)
+struct StepCounter <: Shakti.AbstractObserver; n::Base.RefValue{Int}; tracked_obs::Vector{String}; end   # no fields recorded, only the accepted steps counted
+Shakti.prepare!(o::StepCounter, state::State) = nothing
+Shakti.observe!(o::StepCounter, state::State, t, total_time) = (t > 0 && (o.n[] += 1); nothing)
+Shakti.finalize!(o::StepCounter, state::State) = nothing
+# Counts the steps in which the gap height reaches a finite b_max in some grounded cell, and the most such cells in one step
+struct CapCounter{O} <: Shakti.AbstractObserver; inner::O; tracked_obs::Vector{String}; b_max::Float64; steps::Base.RefValue{Int}; cells::Base.RefValue{Int}; end
+CapCounter(inner, b_max) = CapCounter(inner, inner.tracked_obs, b_max, Ref(0), Ref(0))
+Shakti.prepare!(o::CapCounter, state::State) = Shakti.prepare!(o.inner, state)
+function Shakti.observe!(o::CapCounter, state::State, t, total_time)
+    if t > 0
+        n = count((state.b .>= o.b_max) .& (state.mask .== GROUNDED))
+        n > 0 && (o.steps[] += 1; o.cells[] = max(o.cells[], n))
+    end
+    Shakti.observe!(o.inner, state, t, total_time)
+end
+Shakti.finalize!(o::CapCounter, state::State) = Shakti.finalize!(o.inner, state)
+mkls(grid) = LS == "cudss" ? CUDSSDirectSolver(grid; structure = :general) : LUDirectSolver(grid)
+
+function run_case(key, tag, d, p, sl, dt, nsteps; b0 = 1e-3, kw = (;), dt_min = 3600.0)
     Nx, Ny = size(d.H)
     grid = Grid(Nx, Ny, (Nx - 1) * d.DX, (Ny - 1) * d.DX)
     b = fill(b0, Nx, Ny)
     state = State(grid)
     set_initial_conditions!(state, grid, p, sl(grid), d.mask, d.A, d.zb, d.zb .+ d.H .+ b, b, d.G, d.ub_x, d.ub_y,
                             zeros(Nx, Ny), zeros(Nx + 1, Ny), zeros(Nx, Ny + 1))
-    ls = LS == "cudss" ? CUDSSDirectSolver(grid; structure = :general) : LUDirectSolver(grid)
     path = joinpath(OUT, "$(key)_$(tag).nc")
     get(ENV, "SHAKTI_FIG_REUSE", "0") == "1" && isfile(path) && return path   # replot from an earlier run
-    sim = Simulation(grid, state, nsteps, floattype(dt), p, ConstantMeltInput(), sl(grid);
-                     ps = PicardSolver(500, 1e-6, ls, grid), observer = IOObserver(["N", "b", "Re", "po"], [0, nsteps], NetCDFFileWriter(), path), kw...)
+    fields = ["N", "b", "Re", "po"]
+    dt_max = max(dt, ADAPTIVE_DT_MAX)
+    if ADAPTIVE
+        T = nsteps * dt
+        dt_min = min(dt_min, dt)
+        ts = AdaptiveTimeStep(grid, state; dt_min, dt_max, target_time = T, fast_iters = 80)
+        # a rejected step costs up to the Picard cap, so the cap is lower than with fixed steps; at dt_min a step is taken anyway
+        tsteps, ps, obs = ceil(Int, T / dt_min) + 1, PicardSolver(100, 1e-6, mkls(grid), grid), StepCounter(Ref(0), String[])
+    else
+        ts, tsteps, ps = FixedTimeStep(), nsteps, PicardSolver(500, 1e-6, mkls(grid), grid)
+        obs = IOObserver(fields, [0, nsteps], NetCDFFileWriter(), path)
+    end
+    isfinite(p.b_max) && (obs = CapCounter(obs, Float64(p.b_max)))
+    sim = Simulation(grid, state, tsteps, floattype(dt), p, ConstantMeltInput(), sl(grid); ps, observer = obs, timestep_scheme = ts, kw...)
     if get(ENV, "SHAKTI_FIG_WARMUP", "0") == "1"            # time without compilation: one step on a copy first
         st1 = deepcopy(state)
-        run!(Simulation(grid, st1, 1, floattype(dt), p, ConstantMeltInput(), sl(grid);
-                        ps = PicardSolver(500, 1e-6, LS == "cudss" ? CUDSSDirectSolver(grid; structure = :general) : LUDirectSolver(grid), grid), kw...))
+        run!(Simulation(grid, st1, 1, floattype(dt), p, ConstantMeltInput(), sl(grid); ps = PicardSolver(500, 1e-6, mkls(grid), grid), kw...))
     end
     wall = @elapsed run!(sim)
+    if ADAPTIVE                                              # the step count is not known in advance: write the final state as the file's one frame
+        o = IOObserver(fields, [0], NetCDFFileWriter(), path)
+        prepare!(o, state); observe!(o, state, 0, sim.total_time[]); finalize!(o, state)
+    end
     gr = Array(state.mask) .== GROUNDED
     N, po, bb, Re = (Array(getfield(state, f))[gr] for f in (:N, :po, :b, :Re))
-    println("RESULT $key $tag: $Nx x $Ny, $(count(gr)) grounded, $nsteps x $(dt / 3600) h, wall $(round(wall, digits = 1)) s, ",
+    cap = obs isa CapCounter ? "b = b_max ($(p.b_max) m) in $(obs.steps[]) steps, at most $(obs.cells[]) cells, " : ""
+    obs isa CapCounter && (obs = obs.inner)
+    steps = ADAPTIVE ? "$(obs.n[]) adaptive steps of $(round(dt_min / 3600, digits = 2))-$(dt_max / 3600) h (mean $(round(sim.total_time[] / obs.n[] / 3600, sigdigits = 3)) h, start $(dt / 3600) h) over $(round(sim.total_time[] / 86400, digits = 2)) days, " *
+                       "rejected $(sim.ts.rejected[])" : "$nsteps x $(dt / 3600) h"
+    println("RESULT $key $tag: $Nx x $Ny, $(count(gr)) grounded, $steps, unconverged $(sim.wb.unconverged[]), $(cap)wall $(round(wall, digits = 1)) s, ",
             "last step converged $(sim.hs.ps.converged) in $(sim.hs.ps.last_iter) its, N/po in $(round.(extrema(N ./ po), digits = 3)), ",
             "mean N $(round(mean(N) / 1e6, digits = 3)) MPa, max b $(round(maximum(bb), sigdigits = 3)) m, max Re $(round(maximum(Re), sigdigits = 3)), ",
             "b > H in $(count(bb .> d.H[gr])) cells (H there up to $(round(maximum(d.H[gr][bb .> d.H[gr]]; init = 0.0), sigdigits = 3)) m)")
@@ -282,7 +325,7 @@ function helheim()
     # Table 2 of Sommers et al. (2023); ct = 0 because their working equation drops the sensible-heat term
     common = (rho_i = 917.0, omega = 1e-3, br = 0.0, lr = 2.0, ct = 0.0, mdot_includes_sensible = false)
     sl = grid -> LinearSlidingLaw(grid, d.C)                             # tau_b = C^2 N u_b with their inverted C
-    dt, nsteps = 1800.0, 4320                                            # 90 days, their winter base state
+    dt, nsteps = 1800.0, 17520                                           # one year of their winter forcing
     cols = [(title = "defaults", path = run_case("Helheim", "defaults", d, ModelParameters(; common...), sl, dt, nsteps)),
             (title = "SHAKTI", path = run_case("Helheim", "shakti", d, ModelParameters(; common..., b_min = 1e-3), sl, dt, nsteps; kw = SHAKTI_ORIGINAL))]
     field_grid(joinpath(FIGS, "Helheim.png"), kmaxes(d)..., cols, standard_rows(d.mask))
@@ -313,11 +356,14 @@ function drangdrung()
 end
 
 # Thwaites and the ice sheets: the defaults for one year of 1-day steps
-# SHAKTI_FIG_VARIANT=shakti runs the original SHAKTI equations instead (for the timings; set SHAKTI_FIG_DIR away from docs)
+# SHAKTI_FIG_VARIANT=shakti runs the original SHAKTI equations instead (for the timings; set SHAKTI_FIG_DIR away from docs);
+# SHAKTI_FIG_BMAX caps its gap height (b_max in m, as ISSM's 1 m), and the RESULT line counts where the cap is reached
 function ice_sheet(key, d, sl; size = (1200, 560))
     if get(ENV, "SHAKTI_FIG_VARIANT", "defaults") == "shakti"
-        path = run_case(key, "shakti", d, ModelParameters(b_min = 1e-3), sl, 86400.0, 365; kw = SHAKTI_ORIGINAL)
-        field_grid(joinpath(FIGS, "$(key)_shakti.png"), kmaxes(d)..., [(title = "day 365", path = path)], standard_rows(d.mask); size)
+        bmax = parse(Float64, get(ENV, "SHAKTI_FIG_BMAX", "Inf"))
+        tag = isfinite(bmax) ? "shakti_bmax$(bmax)" : "shakti"
+        path = run_case(key, tag, d, ModelParameters(b_min = 1e-3, b_max = bmax), sl, 86400.0, 365; kw = SHAKTI_ORIGINAL)
+        field_grid(joinpath(FIGS, "$(key)_$(tag).png"), kmaxes(d)..., [(title = "day 365", path = path)], standard_rows(d.mask); size)
     else
         path = run_case(key, "defaults", d, ModelParameters(), sl, 86400.0, 365)
         field_grid(joinpath(FIGS, "$key.png"), kmaxes(d)..., [(title = "day 365", path = path)], standard_rows(d.mask); size)
@@ -332,7 +378,8 @@ end
 
 # ------------------------------------------------------------------------------------------------
 const MAKERS = Dict("Helheim" => helheim, "DrangDrung" => drangdrung, "Thwaites" => thwaites,
-                    (k => yelmo(k) for k in ("GrIS_16km", "GrIS_8km", "AIS_32km", "AIS_16km"))...)
+                    (k => yelmo(k) for k in ("GrIS_16km", "GrIS_8km", "GrIS_4km", "GrIS_2km",
+                                                "AIS_32km", "AIS_16km", "AIS_8km", "AIS_4km"))...)
 for key in (isempty(ARGS) ? sort(collect(keys(MAKERS))) : ARGS)
     MAKERS[key]()
 end

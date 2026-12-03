@@ -53,7 +53,7 @@ run!(sim)
 
 | Grid | Grounded cells | Steps | `N/p_o` | Mean `N` | Max `b` |
 |---|---|---|---|---|---|
-| 288 x 345 | 51 672 | 365 x 1 day | 0 to 1 | 1.67 MPa | 1.08 m |
+| 288 x 345 | 51 672 | 365 x 1 day | 0 to 1 | 1.65 MPa | 0.71 m |
 
 Wall times are on the [Performance](@ref) page.
 

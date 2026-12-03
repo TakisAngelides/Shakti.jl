@@ -13,36 +13,33 @@ Options:
 * defaults: `UnfilledCavities()`, `IceUplift()`, `SheetTopPotential()`, `"implicit_upwind"` faces,
   `ConsistentGapCoupling()`, `b_min = 1e-6`, `b_max = Inf`.
 * Shakti: the original equations, `FilledCavities()`, `NoUplift()`, `BedPotential()`,
-  `ExplicitGapCoupling()`, `b_min = 1e-3` (Drang Drung also `b_max = 1`), and `"arithmetic"` faces
-  (the default without unfilled cavities or uplift).
+  `ExplicitGapCoupling()`, `b_min = 1e-3`, and `"arithmetic"` faces (the default without unfilled
+  cavities or uplift). Drang Drung and the ice sheets also use `b_max = 1`, the cap of ISSM. Without it
+  the Greenland runs stop with a gap runaway.
 * Helheim and Drang Drung use the physical constants of their ISSM runs (see their pages); the ice
   sheets use the default constants.
 
 | Example | Options | Grid | Grounded cells | Steps | `dt` | Simulated | GPU total | GPU per step | CPU total | CPU per step |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Greenland 16 km | defaults | 106 x 181 | 6 612 | 365 | 1 day | 1 year | 8.4 s | 23 ms | 45.6 s | 125 ms |
-| Greenland 16 km | Shakti ¹ | 106 x 181 | 6 612 | 365 | 1 day | 1 year | 6.2 s | 17 ms | 56.8 s | 156 ms |
-| Greenland 8 km | defaults | 211 x 361 | 27 601 | 365 | 1 day | 1 year | 27.2 s | 75 ms | 5.3 min | 866 ms |
-| Greenland 8 km | Shakti ¹ | 211 x 361 | 27 601 | 365 | 1 day | 1 year | 24.5 s | 67 ms | 9.2 min | 1.5 s |
-| Antarctica 32 km | defaults | 191 x 191 | 11 739 | 365 | 1 day | 1 year | 13.9 s | 38 ms | 2.0 min | 322 ms |
-| Antarctica 32 km | Shakti ¹ | 191 x 191 | 11 739 | 365 | 1 day | 1 year | 11.7 s | 32 ms | 3.5 min | 577 ms |
-| Antarctica 16 km | defaults | 381 x 381 | 47 515 | 365 | 1 day | 1 year | 66.4 s | 182 ms | 15.6 min | 2.6 s |
-| Antarctica 16 km | Shakti ¹ | 381 x 381 | 47 515 | 365 | 1 day | 1 year | 27.5 s | 75 ms | 6.7 min | 1.1 s |
-| Thwaites | defaults | 288 x 345 | 51 672 | 365 | 1 day | 1 year | 56.4 s | 155 ms | 13.3 min | 2.2 s |
-| Thwaites | Shakti ¹ | 288 x 345 | 51 672 | 365 | 1 day | 1 year | 16.6 s | 45 ms | 3.4 min | 567 ms |
-| Drang Drung | defaults | 102 x 200 | 2 695 | 8 760 | 1 h | 1 year | 1.3 min | 9.1 ms | 8.0 min | 55 ms |
-| Drang Drung | Shakti | 102 x 200 | 2 695 | 8 760 | 1 h | 1 year | 41.4 s | 4.7 ms | 5.2 min | 36 ms |
-| Helheim | defaults | 134 x 104 | 8 199 | 4 320 | 30 min | 90 days | 1.4 min | 19 ms | 10.0 min | 138 ms |
-| Helheim | Shakti | 134 x 104 | 8 199 | 4 320 | 30 min | 90 days | 18.0 s | 4.2 ms | 3.2 min | 44 ms |
+| Greenland 16 km | defaults | 106 x 181 | 7 632 | 365 | 1 day | 1 year | 8.3 s | 23 ms | 39.5 s | 108 ms |
+| Greenland 16 km | Shakti | 106 x 181 | 7 632 | 365 | 1 day | 1 year | 12.7 s | 35 ms | 1.3 min | 215 ms |
+| Greenland 8 km | defaults | 211 x 361 | 29 724 | 365 | 1 day | 1 year | 32.4 s | 89 ms | 4.8 min | 784 ms |
+| Greenland 8 km | Shakti | 211 x 361 | 29 724 | 365 | 1 day | 1 year | 38.8 s | 106 ms | 8.5 min | 1.4 s |
+| Antarctica 32 km | defaults | 191 x 191 | 11 853 | 365 | 1 day | 1 year | 17.6 s | 48 ms | 2.2 min | 356 ms |
+| Antarctica 32 km | Shakti | 191 x 191 | 11 853 | 365 | 1 day | 1 year | 17.8 s | 49 ms | 3.0 min | 488 ms |
+| Antarctica 16 km | defaults | 381 x 381 | 47 263 | 365 | 1 day | 1 year | 70.4 s | 193 ms | 15.3 min | 2.5 s |
+| Antarctica 16 km | Shakti | 381 x 381 | 47 263 | 365 | 1 day | 1 year | 86.3 s | 236 ms | 20.2 min | 3.3 s |
+| Thwaites | defaults | 288 x 345 | 51 672 | 365 | 1 day | 1 year | 43.7 s | 120 ms | 8.3 min | 1.4 s |
+| Thwaites | Shakti | 288 x 345 | 51 672 | 365 | 1 day | 1 year | 27.7 s | 76 ms | 4.8 min | 795 ms |
+| Drang Drung | defaults | 102 x 200 | 2 695 | 8 760 | 1 h | 1 year | 1.3 min | 8.7 ms | 6.5 min | 45 ms |
+| Drang Drung | Shakti | 102 x 200 | 2 695 | 8 760 | 1 h | 1 year | 55.0 s | 6.3 ms | 5.2 min | 35 ms |
+| Helheim | defaults | 134 x 104 | 8 199 | 17 520 | 30 min | 1 year | 2.7 min | 9.3 ms | 14.0 min | 48 ms |
+| Helheim | Shakti | 134 x 104 | 8 199 | 17 520 | 30 min | 1 year | 1.4 min | 4.8 ms | 7.6 min | 26 ms |
 
-¹ Timings only. On the ice sheets the original equations do not give a usable state after a year:
-where the water cannot fill the gap `p_w` falls far below zero (`N/p_o` up to 400 on Thwaites and
-37 000 on Greenland 16 km), and on Greenland and Antarctica the gap runs away to 6 to 109 m. The
-defaults keep `0 ≤ p_w ≤ p_o` and gaps below 1.1 m.
-
+* Every step of every run converges.
 * The cost is set by the number of Picard iterations a step, times one sparse direct solve of the
-  head system. On the ice sheets the defaults need two to four iterations a step at the end of
-  the year.
-* Helheim with the defaults needs five to seven iterations a step at the end of the run, against one
-  for the original equations.
-* The GPU is 5 to 23 times faster than the CPU here, more on the larger grids.
+  head system. At the end of the year the defaults need one to four iterations a step on the ice
+  sheets, the original equations five to nine.
+* On Helheim the defaults need 1.8 Picard iterations a step on average over the year, the original
+  equations 1.1. At the end both take one.
+* The GPU is 5 to 14 times faster than the CPU here, more on the larger grids.

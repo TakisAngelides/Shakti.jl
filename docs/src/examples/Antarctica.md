@@ -5,8 +5,8 @@ The Antarctic Ice Sheet from Yelmo restart files at 32 km and 16 km grid resolut
 
 | Grid | Cells | Grounded | Steps | `N/p_o` | Mean `N` | Max `b` |
 |---|---|---|---|---|---|---|
-| 32 km | 191 x 191 | 11 739 | 365 x 1 day | 0 to 1 | 1.87 MPa | 0.26 m |
-| 16 km | 381 x 381 | 47 515 | 365 x 1 day | 0 to 1 | 1.78 MPa | 0.67 m |
+| 32 km | 191 x 191 | 11 853 | 365 x 1 day | 0 to 1 | 1.19 MPa | 0.60 m |
+| 16 km | 381 x 381 | 47 263 | 365 x 1 day | 0 to 1 | 1.15 MPa | 1.28 m |
 
 Wall times are on the [Performance](@ref) page.
 

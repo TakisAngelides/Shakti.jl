@@ -620,6 +620,14 @@ Both tests can instead be made absolute with `atol > 0` (off by default), which 
 head test then asks for ``\max_P |h^{(k+1)}_P - h^{(k)}_P|`` below `atol` in metres of head, and the water test
 for ``\max_P |r_P|`` below `atol` in metres of water.
 
+Either way the water test also asks that no grounded cell end the step with a negative budget. The water the
+face fluxes and sources leave in the cell, ``W_P^{(m)} + \Delta t\,(\dot m_P/\rho_w + i_{e\to b,P} -
+(\nabla\cdot\mathbf{q})_P) - (b_{e,P}^{(k+1)} - b_{e,P}^{(m)})``, must not fall below ``-10^{-6}`` m
+(`WATER_DRY_TOL`). The update of [Water and the budget](@ref WaterAndBudget) sets a negative water thickness to
+zero, which creates the missing water ([Conservation](@ref Conservation)). Without this test a nearly dry cell
+could pass an absolute `atol` with a negative budget. On the 2 km Greenland grid, with `atol` = ``10^{-3}`` m,
+such cells created ``10^{-4}`` m of water in converged steps.
+
 A step that does not converge within the maximum number of
 iterates is accepted and counted, or retried at ``\Delta t/2`` under the adaptive time step
 ([Time-step control](@ref TimeStepControl)). The first iterate of a step is the head extrapolated in time from
@@ -1087,8 +1095,9 @@ flux. ``V_{\mathrm{created}}`` is the water a step leaves beyond its sources and
 
 1. Under `UnfilledCavities`, the floor ``W \ge 0`` of the update above. A cell whose fluxes take out more water
    than it holds has its water thickness set to zero, which creates the missing water. With `"upwind"` faces this
-   happens above the time-step limit of the rule, and with `"implicit_upwind"` faces only in unconverged steps
-   ([Why the water thickness is differentiated](@ref WhyDifferentiate)). The averaging rules (`"arithmetic"`, `"harmonic"`, `"gap_mean"`) would do so at
+   happens above the time-step limit of the rule, and with `"implicit_upwind"` faces in unconverged steps
+   ([Why the water thickness is differentiated](@ref WhyDifferentiate)). Where the water test applies, a converged
+   step creates at most ``10^{-6}`` m per cell this way ([Convergence tests](@ref ConvergenceTests)). The averaging rules (`"arithmetic"`, `"harmonic"`, `"gap_mean"`) would do so at
    any time step, which is why they are refused under `UnfilledCavities`. Where the head rows and the gap update
    disagree on the water, as under `ExplicitGapCoupling` or in an unconverged step, the difference stays in
    ``W - b``, as empty gap or as water above the gap, and creates water only where it drives ``W`` below zero.
