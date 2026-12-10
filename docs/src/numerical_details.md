@@ -45,6 +45,21 @@ takes about 5. A larger ``g_b`` saves no more iterates, about 5 at ``10^{-2}`` t
 further from the upwind one. On the ice sheets, whose head gradients are often below ``10^{-3}``, ``N/p_o`` moves
 from that at ``g_b = 0`` by up to 0.018 at ``g_b = 10^{-3}``, against 0.004 at ``10^{-4}``, after a year.
 
+On the rim of an uplift blister the thinner cell's transmissivity is far below the upstream cell's. There
+``K_f \approx K_\mathrm{up}\, r``, and for a gradient well below ``g_b`` the flux of the face grows as the cube of
+the gradient, ``r(t) \approx 3t^2``. A face that has to carry almost no flow then sits near a triple root of its flux.
+Newton's method reduces the gradient there to only about 2/3 of its value per iterate, so such a face can take tens of
+iterates. By default, `PicardSolver(...; blend_secant = true)` replaces the Newton term of the blend on such a face by a secant
+slope. At the start of a step each face stores its gradient ``g_\mathrm{ref}`` at the head converged at the end of the
+last step. While the gradient ``g^{(k)}`` of the iterate ``k`` shrinks towards ``g_\mathrm{ref}``, the Newton term is
+multiplied by ``\theta = (\rho + \rho^2)/2`` with ``\rho = |g_\mathrm{ref}|/|g^{(k)}| \le 1``. For a pure cube this
+is the slope of the secant between ``g^{(k)}`` and ``g_\mathrm{ref}`` relative to the tangent, and at
+``\rho = 0`` it is the secant through zero flow, which hits a triple root in one step. If ``g_\mathrm{ref}`` has
+the other sign, ``\theta = 0``. Once the gradient of a face grows or changes sign within the step, the face takes the
+full Newton term (``\theta = 1``) until the end of the step. The Newton term is zero at the converged head
+([Newton terms of the donors](@ref DonorNewtonTerms)), so the option changes how fast the iteration converges, not the
+solution it converges to. It is off by default, and it changes nothing under a face scheme other than `ImplicitUpwind`.
+
 ### [Melt in the transmissivity](@id MeltInTransmissivity)
 
 The donor's water thickness is its water at the end of the step at the current head iterate
@@ -75,6 +90,34 @@ A falling melt can still leave the donor's gap above the row's where both gaps c
 converged every step this way, in fewer iterations (713 over 30 days instead of 761). Without diffusion the
 exception stays. There, with the start-of-step melt alone, the same cold start did not converge and created
 ``4 \times 10^{-4}`` of the step's input.
+
+The exception has a cost where the flow is close to steady. The melt at the iterate then lies just above or just
+below that of the start of the step, so the minimum switches between its two sides from one iterate to the next, and
+on the side of the iterate it closes the loop again. Without gap diffusion, the outlet cells of the channel of
+[Felden2023](@cite) (``\Delta x`` = 0.5 m) hold about 0.35 m of water under a gap of about 12 m and pass about
+9 m²/s to the ocean. A change of the flux by a few percent then changes the water of such a cell many times over.
+Their transmissivity's water changed by up to 10 % between iterates, a step took 34 iterates on average, and one
+step in ten did not converge within 200 iterates and was repeated at half the time step.
+
+By default, `ModelParameters(smooth_water_cap = true)` replaces the minimum by a smooth one. With ``W_0`` the water with the
+melt of the start of the step, ``W_1`` the row's water with the melt at the iterate and ``r = W_1/W_0``, the
+transmissivity takes the water ``W_0\, s(r)``, with ``s(r) = r`` for ``r \le r_0 = 0.25``, ``s = 1`` for ``r \ge 1``
+and in between
+
+```math
+s(r) = r_0 + L \left( u + 4u^3 - 7u^4 + 3u^5 \right), \qquad u = \frac{r - r_0}{L}, \qquad L = 1 - r_0,
+```
+
+which joins both sides with a continuous slope and curvature. A cell whose melt has fallen to below a quarter keeps
+the row's water, as with the minimum. A cell close to steady takes nearly the start-of-step water, and the slope
+``ds/dr`` is zero at ``r = 1``, so the loop stays open. The Newton term takes the slope
+``dW/dh = (ds/dr)\, dW_1/dh + (s - r\, ds/dr)\, dW_0/dh``. On the cold start above, every step converged, in 42
+iterates per step on average over the 30 days against 52 with the minimum, and no water was created. Without gap
+diffusion, the SUHMO run at 0.125 m took 3.8 h instead of 5.3 h, and 2.5 h with at most 40 iterates per step. On
+Helheim at 30 min steps, on the Antarctic and Greenland ice sheets at 16 and 8 km and on the SUHMO benchmark with gap
+diffusion, the option changed the number of iterates by less than 3 %.
+It changed ``N`` by up to 1.3 kPa in one cell of Helheim at 250 m, and its RMS by less than ``3 \times 10^{-5}`` of
+its mean. It is off by default.
 
 On the dry floor ([Gap update](@ref GapUpdate)) the water thickness is the water the gap update leaves, not the gap
 held at ``b_{\min}``, so a drained cell carries no water. Under `WithDiffusion` it is the smaller of the
@@ -282,6 +325,24 @@ on filled cells is left out here, since on the first iterate it doubled the numb
 floor, and the first iterate is only a starting point. The halving of reversed updates does not act on the first
 iterate, since the record of the previous update is reset at the start of each step. It would otherwise compare
 with the last update of the previous step.
+
+The first rows of a step take the melt ``\dot m`` evaluated at the extrapolated head. Inside an uplift blister the
+transmissivity is so large that a head error of microns changes the fluxes by much more than their converged values,
+and through ``Q_\mathrm{sens}`` on a sloping bed the melt by tens of W/m². The first solve then moves the whole
+blister, and the next one moves it back. By default, `PicardSolver(...; first_melt_converged = true)` starts each step instead
+with the melt ``\dot m``, the opening melt and the heat terms ``Q_b``, ``Q_\mathrm{diss}`` and ``Q_\mathrm{sens}``
+converged at the end of the last step. The melt is recomputed after every solve, so the converged solution does not
+change. The first step of a run uses the melt at the extrapolated head. A checkpoint stores the converged melt, so a
+restart continues as the uninterrupted run would.
+
+Together with `blend_secant` ([Donors near a flow divide](@ref FlowDivide)), on Helheim at 500 m (``\Delta t`` =
+30 min, 366 days on one A100) the mean number of iterates per step falls from 5.2 to 3.1 and the run time from 456
+to 297 s. At 250 m it falls from 4.6 to 4.0 iterates, and the run time by 7 %. On the Antarctic and Greenland ice
+sheets at 16 and 8 km and on the SUHMO benchmark with gap diffusion the two options change the number of
+iterates and the run time by less than 3 %. Between two runs that differ only in the options, the head differs at the end by up
+to 3 mm, the water thickness by up to 12 mm and ``N`` by up to 26 Pa. Two runs with the same options already differ by
+up to 0.5 mm in the head and 8 mm in the water thickness, since the runs on the GPU are not reproducible bit for
+bit.
 
 ## [Closed cells](@id ClosedCells)
 

@@ -576,15 +576,20 @@ The iteration stops when two tests pass, one on the head and one on the water. T
 has stopped changing,
 
 ```math
-\frac{\max_P |h^{(k+1)}_P - h^{(k)}_P|}{\max_P |h^{(k+1)}_P|} < \epsilon_h ,
+\frac{\max_P |h^{(k+1)}_P - h^{(k)}_P|}{\max_P p_{o,P}/(\rho_w g)} < \epsilon_h ,
 ```
 
-with ``\epsilon_h`` = `tol` (``10^{-6}`` by default). The change is the one applied after the limits, divided by
+with ``\epsilon_h`` = `tol` (``10^{-6}`` by default). The bed is fixed within a step, so a change of the head is a
+change of the water pressure, and the test reads ``\max_P |\Delta p_{w,P}| / \max_P p_{o,P} < \epsilon_h``, a change
+of ``N/p_o``. Dividing by the overburden head instead of the head itself keeps the test independent of the
+vertical datum. Relative to the largest head, which contains the bed elevation, ``10^{-6}`` was 4.5 mm on a bed at
+4500 m and below 1 mm for the same ice at sea level. On a bowl geometry raised by 4500 m, the original sheet, which
+has no water test, then stopped after half the iterations with 40 times the error in ``N``. The change is the one applied after the limits, divided by
 the factors of the stall damping and of the optional under-relaxation, so that a damped iteration does not stop
 early. With Anderson acceleration the test uses the accelerator's own residual instead.
 
-The head test alone is not enough, for two reasons. Relative to the largest head, ``10^{-6}`` is 4.5 mm on a bed
-at 4500 m, too loose where a millimetre of head is a millimetre of water. And where a limit holds an iterate
+The head test alone is not enough, for two reasons. Relative to the overburden head, ``10^{-6}`` is about 1 mm
+under 1 km of ice, too loose where a millimetre of head is a millimetre of water. And where a limit holds an iterate
 almost still, the head test passes although the row is not solved. Under `ConsistentGapCoupling`, with
 `"implicit_upwind"` faces or `FilledCavities`, and with no ``N`` clamp that can bind
 ([Clamps on the effective pressure](@ref ClampsOnN)), the water must therefore balance as well. Under

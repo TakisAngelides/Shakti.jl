@@ -21,7 +21,8 @@ Saves everything needed to resume `sim`'s physics at timestep `t`: the full `Sta
 the observer's `tracked_obs` subset, which is often a small slice picked for output/analysis),
 `sim.total_time[]`, `sim.dt[]` (matters under [`AdaptiveTimeStep`](@ref): without it, a
 resumed run would restart from the constructor's initial `dt` guess rather than whatever
-`AdaptiveTimeStep` had actually converged to before the checkpoint) with the state of its controller, and the head-extrapolation
+`AdaptiveTimeStep` had actually converged to before the checkpoint) with the state of its controller, the melt of the last
+converged step (`first_melt_converged` of the [`PicardSolver`](@ref)), and the head-extrapolation
 history ([`HeadExtrapolation`](@ref); without it a resumed run starts its next head solves from
 another guess, and so ends them at another point within the tolerance), and the running totals of the
 [`WaterBudget`](@ref) (`sim.wb`).
@@ -45,6 +46,7 @@ function save_checkpoint(path::String, sim::Simulation, t::Int)
         file["options"] = option_signature(sim)
         save_head_history(file, sim.he)
         save_timestep_control(file, sim.ts)
+        save_converged_melt(file, converged_melt(sim.hs))
         for name in WATER_BUDGET_TOTALS
             file["wb_" * String(name)] = getfield(sim.wb, name)[]
         end
@@ -64,6 +66,30 @@ function checkpoint_water(file)
     return max.(b .- split("b_empty") .- split("b_dry"), zero(eltype(b))) .+ split("b_uplift")
 end
 
+# The melt of the last converged step (PicardSolver's first_melt_converged), so a resumed run starts its next step from
+# the same first iterate as an uninterrupted one. A checkpoint without it starts the next step from the melt at the
+# extrapolated head, as the first step of a run does.
+const CONVERGED_MELT_FIELDS = (:mdot, :melt_open, :Q_b, :Q_diss, :Q_sens)
+converged_melt(hs::PicardHeadScheme) = hs.ps.first_melt
+converged_melt(hs) = nothing
+save_converged_melt(file, ::Nothing) = nothing
+function save_converged_melt(file, w::ConvergedMelt)
+    w.valid || return nothing
+    for name in CONVERGED_MELT_FIELDS
+        file["converged_" * String(name)] = Array(getfield(w, name))
+    end
+    return nothing
+end
+load_converged_melt!(::Nothing, file) = nothing
+function load_converged_melt!(w::ConvergedMelt, file)
+    w.valid = haskey(file, "converged_mdot")
+    w.valid || return nothing
+    for name in CONVERGED_MELT_FIELDS
+        copyto!(getfield(w, name), file["converged_" * String(name)])
+    end
+    return nothing
+end
+
 # AdaptiveTimeStep's controller: the step it asks for and its count of fast steps, so a resumed run chooses the steps an
 # uninterrupted one would, and its count of rejected steps, which continues like the water budget's totals. A checkpoint
 # without them restarts the controller from the loaded dt.
@@ -81,7 +107,7 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Restores `sim.state`, `sim.total_time[]`, `sim.dt[]`, the head-extrapolation history and the water budget's totals in place from a checkpoint
+Restores `sim.state`, `sim.total_time[]`, `sim.dt[]`, the head-extrapolation history, the melt of the last converged step and the water budget's totals in place from a checkpoint
 written by [`save_checkpoint`](@ref), and returns the timestep it was saved at, so [`run!`](@ref) knows
 where to resume the loop. A checkpoint written before `dt` was added to it (no `"dt"` key) leaves
 `sim.dt[]` untouched, at whatever the `Simulation` constructor set it to; one without the history clears it
@@ -119,6 +145,7 @@ function load_checkpoint!(sim::Simulation, path::String)
         haskey(file, "b_e") || store_englacial_water!(state, sim.p) # older checkpoints: the englacial water at the saved head and overburden
         load_head_history!(sim.he, file)
         load_timestep_control!(sim.ts, file)
+        load_converged_melt!(converged_melt(sim.hs), file)
         for name in WATER_BUDGET_TOTALS # an older checkpoint without them leaves the totals counting from the restart
             key = "wb_" * String(name)
             haskey(file, key) && (getfield(sim.wb, name)[] = file[key])

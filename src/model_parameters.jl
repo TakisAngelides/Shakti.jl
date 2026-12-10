@@ -42,6 +42,7 @@ struct ModelParameters{F <: AbstractFloat, NE1, NE2, NE3}
     outflow_only_ocean::Bool        # same for OCEAN faces (false allows ocean water into the bed, e.g. tidal intrusion)
     close_shut_gaps::Bool           # a GROUNDED cell whose gap is held at b_min passes no water out (zero transmissivity on its side of each face, compute_face_flux!)
     melt_newton::Bool               # ImplicitUpwind: a cell's water-thickness slope dW/dh includes the melt opening's response to its own head (compute_b_w_iterate!)
+    smooth_water_cap::Bool          # ImplicitUpwind: the transmissivity's water takes the row's water through a smooth minimum, not min(W1, W0) (compute_b_w_iterate!)
     n_exp::NE1         # canonical_exponent(n), see the fast-exponentiation note below
     n_minus_1_exp::NE2 # canonical_exponent(n - 1)
     inv_n_exp::NE3     # canonical_exponent(1 / n)
@@ -131,6 +132,16 @@ the part that comes through its melt opening where that opening is taken at the 
 `dW/dmo * dmo/dh`, with `dmo/dh` the response of the dissipation `rho_w g |sum q dh|` to the cell's own head at the
 current face transmissivities, and never below 0. It linearises the loop `h -> mdot -> W -> K -> q` that the
 Picard iteration otherwise closes one iteration late.
+
+`smooth_water_cap` (default `true`) changes how the transmissivity's water thickness under [`ImplicitUpwind`](@ref)
+follows a melt that falls within the step (`compute_b_w_iterate!`). With `smooth_water_cap = false` it is `min(W1, W0)`, with `W0` the
+end-of-step water with the melt opening of the start of the step and `W1` that with the melt at the iterate, the row's
+own water. In a cell close to steady the melt at the iterate lies just above or just below that of the start of the
+step, the minimum switches sides between iterations, and below `W0` it closes the loop `q -> mdot -> W -> K -> q` within
+the iteration. By default the water is `W0 s(W1/W0)`, with `s(r) = r` for `r <= 0.25`
+(`WATER_CAP_R0`, a cell whose melt has collapsed keeps the row's water) and `s(r) = r0 + L (u + 4u^3 - 7u^4 + 3u^5)` above,
+`u = (r - r0)/L`, `L = 1 - r0`, which reaches `W0` at `r = 1` with zero slope and curvature. It changes nothing under
+`WithDiffusion`, whose transmissivity takes the start-of-step melt only.
 
 `close_shut_gaps` (default `false`) gives a `GROUNDED` cell whose gap is held at `b_min` by the clamp zero transmissivity
 on its side of each face to another `GROUNDED` cell ([`compute_face_flux!`](@ref)): such a cell passes no water to its
@@ -228,7 +239,8 @@ function ModelParameters(;
     outflow_only_land = true,
     outflow_only_ocean = true,
     close_shut_gaps = false,
-    melt_newton = false)
+    melt_newton = false,
+    smooth_water_cap = true)
 
     T_hysteresis >= 0 || throw(ArgumentError("T_hysteresis must be >= 0 (got $T_hysteresis): the thaw threshold T_freeze + T_hysteresis may not lie below the freeze threshold"))
     (fs_factor > 0 && fs_omega > 0 && fs_blend >= 0) ||
@@ -244,7 +256,7 @@ function ModelParameters(;
     return ModelParameters(
         F(rho_w), F(rho_sw), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(fs_blend),
         mdot_includes_G, mdot_includes_frictional, mdot_includes_potential, mdot_includes_sensible, mdot_includes_qT, gap_opening_melt,
-        limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), n_exp, n_minus_1_exp, inv_n_exp
+        limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), Bool(smooth_water_cap), n_exp, n_minus_1_exp, inv_n_exp
     )
 
 end

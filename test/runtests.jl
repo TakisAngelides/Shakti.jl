@@ -28,5 +28,7 @@ using CSV
     include("sheet_test.jl")
     include("ieb_external_test.jl")
     include("gap_opening_melt_test.jl")
+    include("picard_options_test.jl")
+    include("smooth_water_cap_test.jl")
     include("cairomakie_ext_test.jl")
 end

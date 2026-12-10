@@ -335,11 +335,11 @@ ps = PicardSolver(200, 1e-8, ls, grid)          # the same, positional
 | Argument | Default | Meaning |
 |:---------|:--------|:--------|
 | `iters` | `500` | the largest number of Picard iterations per step. A step that does not converge within it is counted in `unconverged` (step 11) and warns |
-| `tol` | `1e-6` | relative tolerance. The iteration stops when the largest head change of an iteration, divided by the largest head, is below `tol`. On the default sheet a second test on the water also has to pass: each grounded cell's water from its head row must match the water its fluxes and sources leave it, to `tol` but no less than `1e-3` of the cell's own terms, and no cell's budget may fall below `-1e-6` m ([Convergence tests](@ref ConvergenceTests)) |
+| `tol` | `1e-6` | relative tolerance. The iteration stops when the largest head change of an iteration, divided by the largest overburden head `max(p_o)/(rho_w g)`, is below `tol`. On the default sheet a second test on the water also has to pass: each grounded cell's water from its head row must match the water its fluxes and sources leave it, to `tol` but no less than `1e-3` of the cell's own terms, and no cell's budget may fall below `-1e-6` m ([Convergence tests](@ref ConvergenceTests)) |
 | `ls` | - | the linear solver of the table below |
 | `grid` | - | the grid of step 2 |
 | `alpha` | `nothing` | under-relaxation in `(0, 1]`. The new head is `alpha` times the solve plus `1 - alpha` times the previous iterate. Use `alpha < 1` when the iteration stalls or oscillates; it needs more iterations. `nothing` is no relaxation |
-| `atol` | `0` | absolute tolerance [m]. If `> 0` it replaces `tol`: stops when the largest head change is below `atol` metres, and the water test asks for `atol` metres of water. Useful because the relative test depends on the elevation of the glacier, about 4.5 km on Drang Drung |
+| `atol` | `0` | absolute tolerance [m]. If `> 0` it replaces `tol`: stops when the largest head change is below `atol` metres, and the water test asks for `atol` metres of water. Useful to set the accuracy in metres of head, which in a free-surface or uplifted cell are metres of water |
 | `check_every` | `1` | test convergence every this many iterations. Each test needs a GPU-to-CPU transfer, so a larger value can save time on a GPU |
 
 ### Linear solvers

@@ -273,6 +273,41 @@ raw_update_max(hr::UnderHeadRelaxation, delta_h, ω) = mapreduce(abs, max, delta
 raw_update_max(hr::AndersonHeadRelaxation, delta_h, ω) = mapreduce(abs, max, hr.fk; init = zero(eltype(delta_h)))
 
 """
+$(TYPEDEF)
+
+Work space of the secant slope of the blend's Newton term ([`PicardSolver`](@ref)'s `blend_secant`), on the x and y
+faces: the gradient `gref` of each face at the converged head of the last step, the gradient `gp` of the iterate before
+and the latch `rev` (1 once the face's gradient has grown or changed sign within the step, else 0).
+"""
+struct BlendSecantWork{A <: AbstractArray}
+    grefx::A
+    grefy::A
+    gpx::A
+    gpy::A
+    revx::A
+    revy::A
+end
+BlendSecantWork(g::Grid) = BlendSecantWork(initialize_xface_field(g), initialize_yface_field(g), initialize_xface_field(g),
+                                           initialize_yface_field(g), initialize_xface_field(g), initialize_yface_field(g))
+
+"""
+$(TYPEDEF)
+
+The melt of the last converged step ([`PicardSolver`](@ref)'s `first_melt_converged`): `mdot`, `melt_open` and the heat
+terms `Q_b`, `Q_diss` and `Q_sens`, with `valid` set once a step has converged.
+"""
+mutable struct ConvergedMelt{A <: AbstractArray}
+    mdot::A
+    melt_open::A
+    Q_b::A
+    Q_diss::A
+    Q_sens::A
+    valid::Bool
+end
+ConvergedMelt(g::Grid) = ConvergedMelt(initialize_center_field(g), initialize_center_field(g), initialize_center_field(g),
+                                       initialize_center_field(g), initialize_center_field(g), false)
+
+"""
 $(TYPEDSIGNATURES)
 
 Drives the Picard iteration used to solve the nonlinear equation for hydraulic head, elliptic for `p.e_v = 0` and
@@ -297,6 +332,8 @@ mutable struct PicardSolver{F <: AbstractFloat, LS <: AbstractLinearSolver, HR <
     check_every::Int # convergence check forces a GPU->CPU sync (the reduction result has to reach the host for the `if`); only check every this many iterations rather than every one, trading a few possible extra (cheap, async) Picard iterations for fewer syncs -- see below
     atol::F # absolute tolerance on max|delta_h| [m]: > 0 replaces the relative check (head_converged), 0 = off (the default)
     bw::BlisterWork{A} # the blisters of the current iterate, for limit_blister_steps! (ice_uplift.jl)
+    secant::Union{Nothing, BlendSecantWork{A}} # blend_secant: the secant slope of the blend's Newton term, nothing when off
+    first_melt::Union{Nothing, ConvergedMelt{A}} # first_melt_converged: the melt of the last converged step, nothing when off
 end
 
 # Measured (both Threads and Metal, 32x32) check_every=1 having equal-or-lower
@@ -311,14 +348,15 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Convergence test of the Picard loops on the largest head update `dh_max` [m]: relative to the largest head `h_max`,
-`dh_max / (h_max + eps) < tol`, or, when `atol > 0`, absolute, `dh_max < atol`. The relative test ties the accuracy to
-the glacier's elevation (h is the bed elevation plus the pressure head, about 4.5 km on Drang Drung, so `tol = 1e-6`
-allows about 4 mm of head and the step's mass residual scales with it); `atol` sets it in metres of head, which in a
-free-surface or uplifted cell is metres of water thickness. On Drang Drung (ImplicitUpwind, one year) `atol = 1e-3`
-converged every step at dt = 1 h and 1 day for about 40% more iterations than `tol = 1e-6`; `1e-4` failed steps.
+Convergence test of the Picard loops on the largest head update `dh_max` [m]: relative to the largest overburden head
+`ho_max = max(p_o)/(rho_w g)`, `dh_max / (ho_max + eps) < tol`, or, when `atol > 0`, absolute, `dh_max < atol`. The bed
+is fixed within a step, so a head update is a change of the water pressure, `dh = dp_w/(rho_w g)`, and the relative test
+reads `max|dp_w| / max(p_o) < tol`, a change of `N/p_o`. It does not depend on the vertical datum, unlike a test relative
+to the largest head itself, which contains the bed elevation (about 4.5 km on Drang Drung, so `tol = 1e-6` allowed
+about 4 mm of head there, against below 1 mm for the same ice at sea level). `atol` sets the test in metres of head,
+which in a free-surface or uplifted cell is metres of water thickness.
 """
-@inline head_converged(dh_max, h_max, tol, atol) = atol > 0 ? dh_max < atol : dh_max / (h_max + eps(typeof(h_max))) < tol
+@inline head_converged(dh_max, ho_max, tol, atol) = atol > 0 ? dh_max < atol : dh_max / (ho_max + eps(typeof(ho_max))) < tol
 
 """
 Default value of [`PicardSolver`](@ref)'s `check_every`: `1` (check convergence every
@@ -333,8 +371,19 @@ Builds a [`PicardSolver`](@ref) with up to `iters` iterations, relative toleranc
 solver `ls`, on grid `g`. `alpha` (in `(0, 1]`) enables [`UnderHeadRelaxation`](@ref) if given,
 otherwise [`NoHeadRelaxation`](@ref) is used. `atol > 0` [m] replaces the relative check by
 `max|delta_h| < atol` (see `head_converged`).
+
+Two options cut the iterations around uplift blisters under [`ImplicitUpwind`](@ref) without moving the converged
+solution (both on by default):
+
+- `blend_secant = true` scales the Newton term of the blend on a face whose gradient shrinks towards that of the last
+  converged step by the secant of the flux through zero flow ([`blend_secant_scale!`](@ref)). On the rim of a blister
+  the flux grows as the cube of the gradient near zero flow, and the full Newton term then shrinks the gradient by only
+  about 2/3 per iteration.
+- `first_melt_converged = true` starts each step with the melt of the step before rather than the melt at the
+  extrapolated head, whose fluxes inside a blister can be far off ([`restore_converged_melt!`](@ref)).
 """
-function PicardSolver(iters, tol, ls::AbstractLinearSolver, g::Grid; alpha = nothing, check_every::Int = DEFAULT_CHECK_EVERY, atol = 0)
+function PicardSolver(iters, tol, ls::AbstractLinearSolver, g::Grid; alpha = nothing, check_every::Int = DEFAULT_CHECK_EVERY, atol = 0,
+                      blend_secant::Bool = true, first_melt_converged::Bool = true)
 
     if alpha === nothing
         hr = NoHeadRelaxation()
@@ -346,7 +395,8 @@ function PicardSolver(iters, tol, ls::AbstractLinearSolver, g::Grid; alpha = not
     h_old   = initialize_center_field(g)
     delta_h = initialize_center_field(g)
 
-    return PicardSolver(iters, floattype(tol), ls, false, 0, hr, h_prev, h_old, delta_h, check_every, floattype(atol), BlisterWork(h_prev))
+    return PicardSolver(iters, floattype(tol), ls, false, 0, hr, h_prev, h_old, delta_h, check_every, floattype(atol), BlisterWork(h_prev),
+                        blend_secant ? BlendSecantWork(g) : nothing, first_melt_converged ? ConvergedMelt(g) : nothing)
 end
 
 """
@@ -445,12 +495,96 @@ function water_converged(ps::PicardSolver, s::State, g::Grid, p::ModelParameters
     return maximum(ps.delta_h) < T(WATER_DRY_TOL)
 end
 
+# The secant slope of the blend's Newton term (PicardSolver's blend_secant). On a blended ImplicitUpwind face below
+# grad_blend the flux grows as |dphi|^3 where K_thin << K_up (the rim of an uplift blister), so a face that must carry
+# almost no flow seeks a near-triple root, where Newton's tangent K0 + Jg shrinks the gradient by only about 2/3 per
+# iteration. The secant through the origin, K0 (the modified Newton step for a root of multiplicity (K0 + Jg)/K0), is
+# exact there. While a face's gradient shrinks towards that of the converged head of the last step, its Newton term is
+# scaled by (rho + rho^2)/2, rho = |dphi_ref|/|dphi| (the exact secant of a pure cubic between dphi and dphi_ref,
+# relative to the tangent), 0 if the reference flows the other way; once its gradient grows or changes sign within the
+# step, the full Newton term. Jg cancels at the converged head (add_blend_newton!), so the converged solution does not
+# change.
+@inline secant_rev(gk, gp, rev, first) = (rev > 0 || (!first && gk != 0 && (sign(gk) != sign(gp) || abs(gk) > abs(gp)))) ? one(gk) : zero(gk)
+@inline function secant_theta(gk, gr, rev)
+    (rev > 0 || gk == 0) && return one(gk)
+    rho = sign(gr) == sign(gk) ? min(one(gk), abs(gr) / abs(gk)) : zero(gk)
+    return (rho + rho * rho) / 2
+end
+@parallel_indices (ix, iy) function blend_secant_kernel!(Jg_x, Jg_y, dhdx, dhdy, grefx, grefy, gpx, gpy, revx, revy, h, h_old, inv_dx, inv_dy, first, setref)
+    nx, ny = size(h, 1), size(h, 2)
+    if ix <= size(Jg_x, 1) && iy <= size(Jg_x, 2)
+        gk = dhdx[ix, iy]
+        if setref # the face's gradient at the converged head of the last step: the guess's, less the guess's change across the face
+            gr = gk
+            1 < ix <= nx && (gr -= ((h[ix, iy] - h_old[ix, iy]) - (h[ix-1, iy] - h_old[ix-1, iy])) * inv_dx)
+            grefx[ix, iy] = gr
+            revx[ix, iy] = zero(gk)
+        end
+        r = secant_rev(gk, gpx[ix, iy], revx[ix, iy], first)
+        revx[ix, iy] = r
+        Jg_x[ix, iy] *= secant_theta(gk, grefx[ix, iy], r)
+        gpx[ix, iy] = gk
+    end
+    if ix <= size(Jg_y, 1) && iy <= size(Jg_y, 2)
+        gk = dhdy[ix, iy]
+        if setref
+            gr = gk
+            1 < iy <= ny && (gr -= ((h[ix, iy] - h_old[ix, iy]) - (h[ix, iy-1] - h_old[ix, iy-1])) * inv_dy)
+            grefy[ix, iy] = gr
+            revy[ix, iy] = zero(gk)
+        end
+        r = secant_rev(gk, gpy[ix, iy], revy[ix, iy], first)
+        revy[ix, iy] = r
+        Jg_y[ix, iy] *= secant_theta(gk, grefy[ix, iy], r)
+        gpy[ix, iy] = gk
+    end
+    return
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+Scales the Newton terms of the blend, `s.Jg_x` and `s.Jg_y`, by the secant factor of each face (`blend_secant` of the
+[`PicardSolver`](@ref)), from the work space `w`. `first = true` at the start of a step, where `setref = true` also
+stores each face's gradient at the converged head `h_old` of the last step and clears the latches. A no-op where the
+Newton terms are zero (any face scheme but [`ImplicitUpwind`](@ref)).
+"""
+blend_secant_scale!(w::BlendSecantWork, s::State, g::Grid, h_old, first::Bool, setref::Bool = false) =
+    (@parallel (1:size(s.h, 1) + 1, 1:size(s.h, 2) + 1) blend_secant_kernel!(s.Jg_x, s.Jg_y, s.dhdx, s.dhdy, w.grefx, w.grefy, w.gpx, w.gpy, w.revx, w.revy, s.h, h_old, 1 / g.dx, 1 / g.dy, first, setref); nothing)
+
+"""
+$(TYPEDSIGNATURES)
+
+Stores the melt of a converged step in `w` (`first_melt_converged` of the [`PicardSolver`](@ref)).
+"""
+function save_converged_melt!(w::ConvergedMelt, s::State)
+    copyto!(w.mdot, s.mdot); copyto!(w.melt_open, s.melt_open); copyto!(w.Q_b, s.Q_b); copyto!(w.Q_diss, s.Q_diss); copyto!(w.Q_sens, s.Q_sens)
+    w.valid = true
+    return nothing
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+Puts the melt of the last converged step into `s` for the first iterate of a step (`first_melt_converged` of the
+[`PicardSolver`](@ref)), once one has converged. The refresh at the extrapolated head of a step evaluates the melt
+from the fluxes of that guess. Inside an uplift blister the transmissivity is so large that a head error of microns
+gives fluxes, and through `q . grad(p_b)` on a sloping bed a sensible heat, tens of W/m^2 off. The first solve then
+moves the whole blister and the next one moves it back. The melt is recomputed after every solve, so the converged
+solution does not change, and the start-of-step melt of the transmissivity (`State.melt_open0`) is untouched.
+"""
+function restore_converged_melt!(w::ConvergedMelt, s::State)
+    w.valid || return nothing
+    copyto!(s.mdot, w.mdot); copyto!(s.melt_open, w.melt_open); copyto!(s.Q_b, w.Q_b); copyto!(s.Q_diss, w.Q_diss); copyto!(s.Q_sens, w.Q_sens)
+    return nothing
+end
+
 """
 $(TYPEDSIGNATURES)
 
 Repeatedly calls [`Picard_iteration!`](@ref) (up to `ps.iters` times), checking convergence every
 `ps.check_every` iterations via a relative max-norm on the head update
-(`max|delta_h| / (max|h| + eps) < ps.tol`, or `max|delta_h| < ps.atol` when `ps.atol > 0`, see
+(`max|delta_h| / (max(p_o)/(rho_w g) + eps) < ps.tol`, or `max|delta_h| < ps.atol` when `ps.atol > 0`, see
 `head_converged`), and sets `ps.converged`/`ps.last_iter` accordingly. With `p.e_v > 0` the rows store englacial water
 over the time step `dt` (required then) from the englacial water at the start of the step, `state.b_e`. Unless
 `h_old_set` says the caller stored the start of the step before replacing `state.h` by an initial guess ([`step!`](@ref)
@@ -474,6 +608,8 @@ function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParame
     h_old_set || solve_gap_iterate!(gc, ds, s, grid, p) # the gap the first head rows store, unless step! has solved it (refresh_head_dependents! keeps it current after each solve)
 
     iter, limit = 0, ps.iters
+    ps.secant === nothing || blend_secant_scale!(ps.secant, s, grid, ps.h_old, true, true) # blend_secant: each face's reference gradient, and the first rows' Newton terms
+    ps.first_melt === nothing || !h_old_set || restore_converged_melt!(ps.first_melt, s) # first_melt_converged: the first rows with the melt of the last converged step
     @inbounds while iter < limit # start the Picard loop
         iter += 1
 
@@ -485,9 +621,10 @@ function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParame
         Picard_iteration!(ps.ls, ps.hr, state, grid, p, mt, kfs, sl, ps.h_prev; cnc, ds, gc, ω, guard, dt, be_old = s.b_e, bw = blisters ? ps.bw : nothing) # run one linear solve to update h and the relevant fields
 
         @. ps.delta_h = s.h - ps.h_prev
+        ps.secant === nothing || blend_secant_scale!(ps.secant, s, grid, ps.h_old, false) # blend_secant: the Newton terms of the next rows
 
         if iter % ps.check_every == 0 || iter == limit
-            # The convergence check uses the maximum difference between h and h_prev normalized by the maximum value of h to compare to the tolerance and stop the Picard loop if reached
+            # The convergence check uses the maximum difference between h and h_prev normalized by the largest overburden head to compare to the tolerance and stop the Picard loop if reached
             # Two separate single-array mapreduce calls, NOT one fused two-array mapreduce(f, op, A, B) as this used to be: mapreduce over a SINGLE array is Julia's genuinely non-allocating
             # streaming reduction, but the two-array form silently falls back to map+collect(zip(...)) internally, materializing a full temporary array of (delta_h, h) tuples every single
             # call -- confirmed via Profile.Allocs to allocate ~1.3MB/call at a ~200x400 grid, pure waste since check_every=1's own comment already establishes there's no GPU sync to
@@ -495,11 +632,12 @@ function Picard_loop!(ps::PicardSolver, state::State, grid::Grid, p::ModelParame
             # ldiv! bug, JuliaSparse/SparseArrays.jl#726, unrelated to this call) -- this fix reduces allocation/GC pressure, nothing more.
             delta_h_max = raw_update_max(ps.hr, ps.delta_h, ω) # the UNrelaxed, undamped update, see raw_update_max
             ω, best, since = stall_damping(ω, best, since, delta_h_max)
-            h_max = mapreduce(abs, max, s.h; init = zero(eltype(s.h)))
-            if head_converged(delta_h_max, h_max, ps.tol, ps.atol)
+            ho_max = mapreduce(abs, max, s.po; init = zero(eltype(s.po))) / (p.rho_w * p.g) # the largest overburden head above the bed, datum-free (head_converged)
+            if head_converged(delta_h_max, ho_max, ps.tol, ps.atol)
                 water_converged(ps, s, grid, p, gc, wdt; strict = wmiss < WATER_STRICT_CHECKS, wtol) || (wmiss += 1; continue) # the head stands still but a row is not solved: a stop of limit_head_step!, or a flux off by more than the head test sees
                 ps.converged = true
                 ps.last_iter = iter
+                ps.first_melt === nothing || save_converged_melt!(ps.first_melt, s) # first_melt_converged: the first rows of the next step
                 return
             end
         end

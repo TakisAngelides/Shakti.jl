@@ -229,16 +229,16 @@
         @test state_cg_amg.h ≈ state_lu.h atol=1e-5
         @test ls_cg_amg.ws.stats.niter <= ls_cg_jacobi.ws.stats.niter
 
-        # The construction-time AMG hierarchy comes from SALS's placeholder matrix (no coarse
-        # levels); whatever amg_refresh_every is, the first solve must rebuild it from the
-        # assembled matrix, or CG runs effectively unpreconditioned until the first refresh.
+        # The construction-time AMG hierarchy comes from SALS's placeholder matrix; whatever
+        # amg_refresh_every is, the first solve must rebuild it from the assembled matrix, or CG
+        # runs effectively unpreconditioned until the first refresh.
         for k in (1, 5)
             st = fresh_state()
             ls_k = CGIterativeSolver(grid, SparseAssembledLinearSystem; amg_refresh_every = k, rtol = 1e-10, atol = 0.0) # exact solve, like ls_cg_amg
             @test ls_k.precond.refresh_every == k
-            @test isempty(ls_k.precond.precond.ml.levels)
+            placeholder = ls_k.precond.precond
             Shakti.solve_elliptic_linear_system!(ls_k, st, grid, p, kfs)
-            @test !isempty(ls_k.precond.precond.ml.levels)
+            @test ls_k.precond.precond !== placeholder
             @test ls_k.ws.stats.niter == ls_cg_amg.ws.stats.niter
             @test st.h ≈ state_lu.h atol=1e-5
         end

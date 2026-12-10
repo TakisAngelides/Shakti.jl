@@ -154,8 +154,22 @@ end
     return 2 * rho_w * ggrav * Linv / rho_i * (sx * inv_dx + sy * inv_dy)
 end
 
+# smooth_water_cap (ModelParameters): the transmissivity's water from W0 (start-of-step melt) and W1 (the row's, with the
+# melt at the iterate), and its slope: W1 where W1 <= r0 W0, W0 where W1 >= W0, and W0 s(W1/W0) between, a quintic with
+# s = r and s' = 1, s'' = 0 at r0 and s = 1, s' = s'' = 0 at 1. Off: min(W1, W0).
+const WATER_CAP_R0 = 0.25
+@inline function capped_water(W0, slope0, W1, slope1, smooth::Bool)
+    W1 < W0 || return W0, slope0
+    r0 = oftype(W0, WATER_CAP_R0)
+    (smooth && W1 > r0 * W0) || return W1, slope1
+    r = W1 / W0; L = one(r) - r0; u = (r - r0) / L
+    s = r0 + L * (u + 4u^3 - 7u^4 + 3u^5)
+    ds = one(u) + 12u^2 - 28u^3 + 15u^4
+    return W0 * s, ds * slope1 + (s - r * ds) * slope0
+end
+
 @parallel_indices (ix, iy) function compute_b_w_iterate_kernel!(b_w, dbw_dh, dsrc_dh, b, h, zb, po, N, stor, stor_up, b_min, b_max, rho_w, ggrav, gc, melt_open0, melt_open, beta, abs_ub, A_visc, rho_i, n_minus_1, W, bump, b_next, db_next,
-                                                                mn, mask, K_x, K_y, dhdx, dhdy, Q_diss, mdot_min, limit_freeze_on, Linv, inv_dx, inv_dy)
+                                                                mn, mask, K_x, K_y, dhdx, dhdy, Q_diss, mdot_min, limit_freeze_on, Linv, inv_dx, inv_dy, smooth)
     if ix <= size(b_w, 1) && iy <= size(b_w, 2)
         gcc = iterate_gap(gc, bump[ix, iy], b_next[ix, iy], db_next[ix, iy], true) # this cell's bump height (compute_beta!), or its gap solve (DiffusiveGapUpdate)
         args = (b[ix, iy], W[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], N[ix, iy], stor[ix, iy], stor_up[ix, iy], b_min, b_max, rho_w, ggrav)
@@ -177,8 +191,7 @@ end
             end
         end
         dsrc_dh[ix, iy] = dsrc
-        b_w[ix, iy]    = W1 < W0 ? W1 : W0 # where the melt has fallen within the step, no more water than the row holds
-        dbw_dh[ix, iy] = W1 < W0 ? slope1 : slope0
+        b_w[ix, iy], dbw_dh[ix, iy] = capped_water(W0, slope0, W1, slope1, smooth) # where the melt has fallen within the step, no more water than the row holds
     end
     return
 end
@@ -201,7 +214,7 @@ the transmissivity either). Both are continuous across the regimes and equal `b`
 """
 compute_b_w_iterate!(s::State, p::ModelParameters, gc::AbstractGapCoupling = ExplicitGapCoupling(); g = nothing) =
     (@parallel compute_b_w_iterate_kernel!(s.b_w, s.dbw_dh, s.dsrc_dh, s.b, s.h, s.zb, s.po, s.N, s.stor, s.stor_up, p.b_min, p.b_max, p.rho_w, p.g, gc, s.melt_open0, s.melt_open, s.beta, s.abs_ub, s.A_visc, p.rho_i, p.n_minus_1_exp, s.W, s.bump, s.b_next, s.db_next,
-        p.melt_newton && g !== nothing, s.mask, s.K_x, s.K_y, s.dhdx, s.dhdy, s.Q_diss, s.mdot_min, p.limit_freeze_on, 1 / p.L, g === nothing ? zero(p.b_min) : 1 / g.dx, g === nothing ? zero(p.b_min) : 1 / g.dy); s)
+        p.melt_newton && g !== nothing, s.mask, s.K_x, s.K_y, s.dhdx, s.dhdy, s.Q_diss, s.mdot_min, p.limit_freeze_on, 1 / p.L, g === nothing ? zero(p.b_min) : 1 / g.dx, g === nothing ? zero(p.b_min) : 1 / g.dy, p.smooth_water_cap); s)
 
 """
 $(TYPEDSIGNATURES)
