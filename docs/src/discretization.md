@@ -1213,3 +1213,24 @@ take over. With uniform sliding the average gives ``\mathbf{u}_b\cdot\boldsymbol
 grounded cell the full value of a face to land or ocean, as for the dissipation, would count that face twice,
 and give 1.5 times the true heat for sliding normal to it. The shear stress on a face is computed from the face
 value of ``N``, the mean of its two cells, or the grounded cell's own value at a boundary face, floored at zero.
+
+Two `ModelParameters` choices change this formula; the defaults keep it as written above.
+
+- `frictional_heat_abs` says where the absolute value goes. `:cell` (the default) takes it of the cell's sum, as
+  above. `:face` takes it of each face product first,
+  ``\tfrac12 |u_x\tau_x|_{i+\frac12} + \tfrac12 |u_x\tau_x|_{i-\frac12} + \dots``. Every sliding law computed
+  here gives a stress along the sliding, so each face product is positive and the two agree. They differ only for a
+  stress prescribed by an ice-sheet model that opposes the sliding on a face (Yelmo's DIVA solver at nearly stagnant
+  faces). `:cell` then keeps the signed work of the cell, `:face` counts every face as heat.
+- `frictional_heat_margin` sets the weight of a face to land or ocean. `:half` (the default) is the local heat
+  density described above. `:full` gives the grounded cell the whole product of that face, as for the dissipation.
+  Every face's friction work is then credited in full to the grounded cells beside it, so their summed heat is the
+  work the friction removes from the ice flow (1.5 times the local density at a margin cell under uniform sliding).
+  Faces to `OTHER_BASIN` and `FROZEN_BED` cells keep ``\tfrac12``: those cells are ice covered and take their own
+  half. So does a face on the domain edge.
+
+`frictional_heat_abs = :face` with `frictional_heat_margin = :full` is Yelmo's `qb_method = 1`, which gives each
+face's heat to the fully ice-covered cells beside it. Use it in a run coupled to Yelmo, so that both models make the
+same heat. Two differences remain: Yelmo counts floating ice as ice covered, so it gives half of a grounding-line face
+to the floating cell, and its `qb_method = 2` (used in the ISMIP7 spin-ups) also spreads each face over the six
+surrounding cells with weights ``\tfrac14`` and ``\tfrac18``.

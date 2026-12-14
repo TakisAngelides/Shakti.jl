@@ -2,9 +2,11 @@
 $(TYPEDSIGNATURES)
 
 Which terms [`compute_mdot!`](@ref) includes -- one `Bool` type parameter per term (`Geothermal`,
-`Frictional`, `Potential`, `Sensible`, `Conductive`), and a last one, `ExcludeUniform`, for which of them
+`Frictional`, `Potential`, `Sensible`, `Conductive`), then `ExcludeUniform`, for which of them
 open the gap (`p.gap_opening_melt === :exclude_uniform`, see [`ModelParameters`](@ref); `MeltTerms{G,F,P,S,C}()`
-is the `:full` default), decided ONCE in `Simulation`'s constructor
+is the `:full` default), and two for how the frictional heat is formed from its face products: `FaceAbs`
+(`p.frictional_heat_abs === :face`) and `FullMargin` (`p.frictional_heat_margin === :full`); the six-parameter
+form `MeltTerms{G,F,P,S,C,X}()` leaves both `false`, the default. All decided ONCE in `Simulation`'s constructor
 from `p.mdot_includes_G`/`p.mdot_includes_frictional`/`p.mdot_includes_potential`/
 `p.mdot_includes_sensible`/`p.mdot_includes_qT` (see `simulation.jl`) rather than every call, so
 turning a term off skips its kernel work and array traffic entirely instead of just multiplying its
@@ -25,16 +27,21 @@ Defined here, next to their sole consumer ([`compute_mdot!`](@ref) below), rathe
 `PicardSolver`/`Simulation` ordering reasons) needs `MeltTerms` to type-annotate `mt`, so this file
 is included before `elliptic_solver.jl` too.
 """
-struct MeltTerms{Geothermal,Frictional,Potential,Sensible,Conductive,ExcludeUniform} end
+struct MeltTerms{Geothermal,Frictional,Potential,Sensible,Conductive,ExcludeUniform,FaceAbs,FullMargin} end
 
-# The last parameter, ExcludeUniform, is not a term of mdot but which of its terms open the gap
+# The sixth parameter, ExcludeUniform, is not a term of mdot but which of its terms open the gap
 # (ModelParameters' gap_opening_melt): true = :exclude_uniform, false = :full. The five-parameter form
 # MeltTerms{G,F,P,S,C}() builds :full, so runs and tests written before it keep their meaning.
 MeltTerms{G,F,P,S,C}() where {G,F,P,S,C} = MeltTerms{G,F,P,S,C,false}()
+# The last two, FaceAbs and FullMargin, choose how the frictional heat is formed from its face products
+# (ModelParameters' frictional_heat_abs and frictional_heat_margin, frictional_heat below). The six-parameter form
+# MeltTerms{G,F,P,S,C,X}() leaves both false (:cell, :half), the formula of Shakti.jl v1.0.0.
+MeltTerms{G,F,P,S,C,X}() where {G,F,P,S,C,X} = MeltTerms{G,F,P,S,C,X,false,false}()
 
 # The MeltTerms of a ModelParameters (what Simulation and set_initial_conditions! build).
 melt_terms(p) = MeltTerms{p.mdot_includes_G, p.mdot_includes_frictional, p.mdot_includes_potential,
-                          p.mdot_includes_sensible, p.mdot_includes_qT, p.gap_opening_melt === :exclude_uniform}()
+                          p.mdot_includes_sensible, p.mdot_includes_qT, p.gap_opening_melt === :exclude_uniform,
+                          p.frictional_heat_abs === :face, p.frictional_heat_margin === :full}()
 
 # Melt rate = geothermal flux + frictional (sliding) heating + potential
 # energy released by water flowing downgradient + sensible heat exchanged as
@@ -47,13 +54,55 @@ melt_terms(p) = MeltTerms{p.mdot_includes_G, p.mdot_includes_frictional, p.mdot_
 # corresponding MeltTerms flag is on -- see compute_mdot_kernel! below), e.g.
 # for a tracked_obs name.
 
-# The frictional heat takes each component as the mean of its two faces, also at a face to an OCEAN/LAND cell, unlike the
-# dissipation terms (face_heat_share below): it is a heat density of the grounded bed, not the energy released along the
-# path between two cell centres. Its stress at that face is already the grounded cell's (face_x/face_y, sliding_law.jl),
-# so the mean holds the grounded value up to the face, and beyond it (floating ice, land) there is no friction to credit.
-# With uniform sliding the mean gives u_b.taub exactly; the full share of face_heat_share would give 1.5 times it.
-# Each computed law gives a stress along u_b with N floored at 0 (bed_N, sliding_law.jl), so u_b.taub >= 0 and abs() is
-# a no-op for them; it is kept for PrescribedSlidingLaw, whose taub comes from the host with its own sign convention.
+# Frictional heat from the four face products P = u_b*taub of a cell (x faces east/west, y faces north/south),
+#
+#   default (:cell, :half):  Q_b = | P_E/2 + P_W/2 + P_N/2 + P_S/2 |
+#
+# Two choices of ModelParameters change how the face products are combined (type parameters FaceAbs/FullMargin of
+# MeltTerms, so the kernel has no runtime branch):
+#
+# frictional_heat_abs: where the absolute value goes.
+#   :cell (default)  abs of the cell's sum, as above. Where one face product is negative and the sum is positive this is
+#                    the signed work of the cell.
+#   :face            abs of each face product before it is weighted, |P_E|/2 + |P_W|/2 + ... (Yelmo, qb_method = 1).
+#                    A face whose stress opposes its sliding still gives heat.
+#   Each computed sliding law gives a stress along u_b with N floored at 0 (bed_N, sliding_law.jl), so every P >= 0 and
+#   the two are the same. They can differ only under PrescribedSlidingLaw, whose taub comes from the host (in Yelmo's
+#   DIVA solver taub = beta_eff*u_bar, which can oppose u_b at nearly stagnant faces).
+#
+# frictional_heat_margin: the weight of a face between a GROUNDED cell and an OCEAN/LAND (Dirichlet) cell.
+#   :half (default)  1/2, as every other face. Q_b is then a heat density of the grounded bed, not the energy released
+#                    along the path between two cell centres. The stress at that face is already the grounded cell's
+#                    (face_x/face_y, sliding_law.jl), so the mean holds the grounded value up to the face, and beyond it
+#                    (floating ice, land) there is no friction to credit. With uniform sliding the mean gives u_b.taub
+#                    exactly. Half of that face's work is credited to no GROUNDED cell.
+#   :full            face_heat_share, as the dissipation terms: the grounded cell takes all of that face's product
+#                    (1.5 u_b.taub for uniform sliding normal to the margin). Every face's work is then credited in full
+#                    to the GROUNDED cells beside it, so the sum of Q_b over the GROUNDED cells is the friction work of the
+#                    host's momentum balance on the faces they touch (Yelmo, qb_method = 1, gives a face's heat to the
+#                    fully ice-covered cells beside it). The other faces keep 1/2: a face to an OTHER_BASIN or FROZEN_BED
+#                    cell (both ice covered, and each computes its own Q_b from its half, as Yelmo gives a frozen cell
+#                    its share), and a face on the outer domain edge (no cell beyond it to decide; 1/2 keeps a cut-out
+#                    domain the same as the full one). Unlike Yelmo, Shakti gives the grounded cell the whole face at an
+#                    OCEAN cell even when that cell is floating ice: the shelf base has no hydrology here to take its half.
+#   Yelmo's qb_method = 2 also spreads each face over six cells (weights 1/4 and 1/8), smoothing across the face
+#   direction; neither choice does that.
+#
+# The Q_b of a cell that is not GROUNDED (written, not used by the hydrology) keeps 1/2 on every face in both modes.
+@inline function frictional_heat(mask, ub_x, taub_x, ub_y, taub_y, ix, iy, ::Val{FaceAbs}, ::Val{FullMargin}) where {FaceAbs,FullMargin}
+    pe = ub_x[ix+1, iy] * taub_x[ix+1, iy]
+    pw = ub_x[ix, iy]   * taub_x[ix, iy]
+    pn = ub_y[ix, iy+1] * taub_y[ix, iy+1]
+    ps = ub_y[ix, iy]   * taub_y[ix, iy]
+    if FaceAbs
+        pe, pw, pn, ps = abs(pe), abs(pw), abs(pn), abs(ps)
+    end
+    if FullMargin
+        return abs(face_heat_share(mask, ix, iy, ix+1, iy) * pe + face_heat_share(mask, ix, iy, ix-1, iy) * pw +
+                   face_heat_share(mask, ix, iy, ix, iy+1) * pn + face_heat_share(mask, ix, iy, ix, iy-1) * ps)
+    end
+    return abs((pe + pw) / 2 + (pn + ps) / 2)   # the order of the v1.0.0 sum, so the default is bit for bit the same
+end
 
 # Share of a face's dissipation (q.grad(h) or q.grad(p_b), p_b the water pressure at the bed, on that face) credited to cell (ix, iy):
 # half, as each interior face is split evenly between its two cells -- except the face between a
@@ -82,7 +131,7 @@ end
 # inputs are never read) and its field is set to 0, so it never holds a
 # stale value.
 @parallel_indices (ix, iy) function compute_mdot_kernel!(mdot, melt_open, mdot_min, limit_freeze_on, mask, Q_b, Q_diss, Q_sens, G, q_T, ub_x, taub_x, ub_y, taub_y, q_x, dhdx, q_y, dhdy, dpwdx, dpwdy, Linv, rho_w, rho_i, ggrav, ct, cw, b, bump,
-                                                          ::MeltTerms{Geothermal,Frictional,Potential,Sensible,Conductive,ExcludeUniform}) where {Geothermal,Frictional,Potential,Sensible,Conductive,ExcludeUniform}
+                                                          ::MeltTerms{Geothermal,Frictional,Potential,Sensible,Conductive,ExcludeUniform,FaceAbs,FullMargin}) where {Geothermal,Frictional,Potential,Sensible,Conductive,ExcludeUniform,FaceAbs,FullMargin}
     if ix <= size(mdot, 1) && iy <= size(mdot, 2)
         acc = zero(eltype(mdot))
 
@@ -91,8 +140,7 @@ end
         end
 
         if Frictional
-            sh = abs((ub_x[ix+1, iy]*taub_x[ix+1, iy] + ub_x[ix, iy]*taub_x[ix, iy]) / 2 +
-                     (ub_y[ix, iy+1]*taub_y[ix, iy+1] + ub_y[ix, iy]*taub_y[ix, iy]) / 2)
+            sh = frictional_heat(mask, ub_x, taub_x, ub_y, taub_y, ix, iy, Val(FaceAbs), Val(FullMargin))
             Q_b[ix, iy] = sh
             acc += sh
         else
@@ -179,6 +227,12 @@ Dispatches on `sim.mt` (decided once in `Simulation`'s constructor from `p.mdot_
 `p.mdot_includes_qT`): a term whose flag is `false` never touches its own inputs/output field at
 all (e.g. `s.dpwdx`/`s.dpwdy` when `Sensible == false`), rather than computing it and multiplying by
 a zero prefactor; its output field is set to 0.
+
+The frictional heat is the mean of the face products `u_b*taub` of the cell's four faces, by default
+`Q_b = |P_E/2 + P_W/2 + P_N/2 + P_S/2|`. `p.frictional_heat_abs = :face` takes the absolute value of each face
+product instead of the sum, and `p.frictional_heat_margin = :full` gives a `GROUNDED` cell the whole product of a face
+to an `OCEAN`/`LAND` cell, as the dissipation terms do. Both together are Yelmo's `qb_method = 1`, under which the
+summed `Q_b` of the `GROUNDED` cells is the friction work of the host's momentum balance (see [`ModelParameters`](@ref)).
 """
 function compute_mdot!(s::State, p::ModelParameters, mt::MeltTerms)
     @parallel compute_mdot_kernel!(s.mdot, s.melt_open, s.mdot_min, p.limit_freeze_on, s.mask, s.Q_b, s.Q_diss, s.Q_sens, s.G, s.q_T, s.ub_x, s.taub_x, s.ub_y, s.taub_y, s.q_x, s.dhdx, s.q_y, s.dhdy, s.dpwdx, s.dpwdy, 1/p.L, p.rho_w, p.rho_i, p.g, p.ct, p.cw, s.b, s.bump, mt)

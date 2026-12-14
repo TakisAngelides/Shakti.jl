@@ -148,6 +148,8 @@ geo
 | `fs_blend` | - | `0.65` | ramps an unfilled cell from duct to free surface over an empty depth of `fs_blend` times the gap. Below 0.645 (for `fs_factor = 4`, `fs_omega = 2`) the transmissivity falls as the head rises and the steady state can depend on `dt` (warned about) |
 | `mdot_includes_G` | - | `true` | melt rate includes the geothermal flux |
 | `mdot_includes_frictional` | - | `true` | melt rate includes frictional heating |
+| `frictional_heat_abs` | - | `:cell` | frictional heat from the face products ``u_b\tau_b``: `:cell` takes the absolute value of the cell's sum, `:face` of each face product (Yelmo `qb_method = 1`); the same unless a prescribed stress opposes the sliding on a face |
+| `frictional_heat_margin` | - | `:half` | weight of a face between a grounded cell and land or ocean: `:half` gives the local heat density; `:full` gives the grounded cell all of it, so the summed heat equals the friction work (Yelmo `qb_method = 1`) |
 | `mdot_includes_potential` | - | `true` | melt rate includes potential-energy dissipation |
 | `mdot_includes_sensible` | - | `true` | melt rate includes the sensible-heat term |
 | `mdot_includes_qT` | - | `true` | melt rate includes the conductive heat into the ice |

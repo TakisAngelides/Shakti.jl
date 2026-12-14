@@ -37,6 +37,8 @@ struct ModelParameters{F <: AbstractFloat, NE1, NE2, NE3}
     mdot_includes_sensible::Bool    # include the sensible-heat-exchange term in compute_mdot! (its own ct*cw*rho_w prefactor still applies when on)
     mdot_includes_qT::Bool          # include (subtract) the conductive-heat-into-ice term q_T in compute_mdot!
     gap_opening_melt::Symbol        # melt in the gap's opening term: :full (SHAKTI, all of mdot) or :exclude_uniform (net uniform melt makes water, not gap; see the docstring below)
+    frictional_heat_abs::Symbol     # frictional heat: :cell takes abs of the cell's sum of face products u_b*taub, :face abs of each face product (Yelmo qb_method = 1)
+    frictional_heat_margin::Symbol  # frictional heat: weight of a GROUNDED-OCEAN/LAND face, :half (local heat density) or :full (all of it to the grounded cell, so the friction work is conserved)
     limit_freeze_on::Bool           # cap freeze-on at the water the gap can supply this step (mdot >= -rho_i*C, see freeze_on_capacity!)
     outflow_only_land::Bool         # LAND faces pass water out of the grounded ice only, never in (compute_face_masks!, mask.jl), ShaktiSheet(original = true) keeps them open in both directions
     outflow_only_ocean::Bool        # same for OCEAN faces (false allows ocean water into the bed, e.g. tidal intrusion)
@@ -200,8 +202,29 @@ reads keep the full melt (`State.melt_open = mdot_open/rho_i`, [`compute_mdot!`]
 - The freeze-on floor (`limit_freeze_on`) bounds `mdot_open`; `mdot = mdot_open + w_c*max(0, Q_u)/L >= mdot_open`,
   so the water a cell freezes stays within its freeze-on capacity too.
 
-Decided once, in `Simulation`'s constructor, as the last type parameter of [`MeltTerms`](@ref): `:full` compiles to
+Decided once, in `Simulation`'s constructor, as a type parameter of [`MeltTerms`](@ref): `:full` compiles to
 the SHAKTI kernel.
+
+`frictional_heat_abs` and `frictional_heat_margin` choose how the frictional heat `Q_b` is formed from the products
+`P = u_b*taub` on the four faces of a cell (`compute_mdot!`). The defaults give Shakti.jl v1.0.0's
+`Q_b = |P_E/2 + P_W/2 + P_N/2 + P_S/2|`:
+
+- `frictional_heat_abs = :cell` (default) takes the absolute value of the cell's sum; `:face` takes it of each face
+  product, `|P_E|/2 + |P_W|/2 + ...`. Every computed sliding law gives `P >= 0`, so the two differ only for a
+  `PrescribedSlidingLaw` whose stress opposes the sliding on some face (e.g. Yelmo's DIVA, `taub = beta_eff*u_bar`, at
+  nearly stagnant faces). `:cell` then gives the signed work of the cell, `:face` counts every face as heat.
+- `frictional_heat_margin = :half` (default) weights a face between a `GROUNDED` and an `OCEAN`/`LAND` cell by 1/2 like
+  any other face: `Q_b` is the local heat density of the grounded bed, `u_b*taub` for uniform sliding, and half of
+  that face's work is credited to no cell. `:full` gives the grounded cell all of it (1.5 times the heat density for
+  uniform sliding normal to the margin), as the dissipation terms do, so the summed `Q_b` of the `GROUNDED` cells is
+  the friction work on their faces. Faces to `OTHER_BASIN`/`FROZEN_BED` cells and on the domain edge keep 1/2.
+
+`frictional_heat_abs = :face, frictional_heat_margin = :full` is Yelmo's `qb_method = 1`, which gives each face's
+heat to the fully ice-covered cells beside it so that the heat equals the friction work of its momentum balance. Use it
+when coupled to Yelmo, so both models make the same heat from the same `u_b` and `taub`. Two differences remain: Yelmo
+also counts a floating cell as ice covered (at the grounding line it takes half), and Yelmo's `qb_method = 2` further
+spreads each face over six cells (weights 1/4 and 1/8). Both choices are decided once, as type parameters of
+[`MeltTerms`](@ref).
 """
 function ModelParameters(;
     F::Type{<:AbstractFloat} = floattype,
@@ -235,6 +258,8 @@ function ModelParameters(;
     mdot_includes_sensible = true,
     mdot_includes_qT = true,
     gap_opening_melt::Symbol = :full,
+    frictional_heat_abs::Symbol = :cell,
+    frictional_heat_margin::Symbol = :half,
     limit_freeze_on = true,
     outflow_only_land = true,
     outflow_only_ocean = true,
@@ -247,6 +272,10 @@ function ModelParameters(;
         throw(ArgumentError("fs_factor and fs_omega must be > 0 and fs_blend >= 0 (got $fs_factor, $fs_omega, $fs_blend); fs_factor = fs_omega = 1 is the duct everywhere"))
     gap_opening_melt in (:full, :exclude_uniform) ||
         throw(ArgumentError("gap_opening_melt must be :full or :exclude_uniform (got :$gap_opening_melt)"))
+    frictional_heat_abs in (:cell, :face) ||
+        throw(ArgumentError("frictional_heat_abs must be :cell or :face (got :$frictional_heat_abs)"))
+    frictional_heat_margin in (:half, :full) ||
+        throw(ArgumentError("frictional_heat_margin must be :half or :full (got :$frictional_heat_margin)"))
 
     n_F = F(n)
     n_exp = canonical_exponent(n_F)
@@ -256,7 +285,7 @@ function ModelParameters(;
     return ModelParameters(
         F(rho_w), F(rho_sw), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(fs_blend),
         mdot_includes_G, mdot_includes_frictional, mdot_includes_potential, mdot_includes_sensible, mdot_includes_qT, gap_opening_melt,
-        limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), Bool(smooth_water_cap), n_exp, n_minus_1_exp, inv_n_exp
+        frictional_heat_abs, frictional_heat_margin, limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), Bool(smooth_water_cap), n_exp, n_minus_1_exp, inv_n_exp
     )
 
 end
