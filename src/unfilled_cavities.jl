@@ -141,6 +141,9 @@ end
     return W > 0 ? (W, slope) : (zero(bb), zero(bb)) # no water, no transmissivity (compute_b_w!)
 end
 
+# Whether iterate_water takes the cell's water from a difference of heads: the cell is unfilled or uplifted.
+@inline water_from_heads(h, z, po, stor, stor_up, rho_w, ggrav) = (stor > 0 && h - z < 0) || (stor_up > 0 && h - z > po / (rho_w * ggrav))
+
 # The gap scheme's time step for melt_newton's derivative dW/dmo, nothing where the gap does not take the melt locally.
 @inline melt_step(::AbstractGapCoupling) = nothing
 @inline melt_step(gu::SchemeGapUpdate) = gu.dt
@@ -363,8 +366,10 @@ limit_head_step!(guard::PicardGuard, s::State, h_prev, p::ModelParameters; fille
 # compute_b_w_iterate! but with the current melt rate: s.b_w takes the gap's melt opening from the start of the step (melt_open0).
 # With `guard >= 0`, divided by the larger of the cell's own terms (its water then and before, the change of its englacial
 # water and `dt` times its sources) and `guard` times the sum of the magnitudes of all its terms, its face fluxes as well
-# (the scale of its round-off): `guard = 1` is that sum; with `guard < 0`, in metres of water.
-@parallel_indices (ix, iy) function water_budget_residual_kernel!(r, guard, mask, Wo, q_x, q_y, mdot, melt_open, ieb, dx, dy, dt, rho_w, b, h, zb, po, N, stor, stor_up, b_min, b_max, ggrav, gc, beta, abs_ub, A_visc, rho_i, n_minus_1, bump, b_next, be_old, e_v)
+# (the scale of its round-off): `guard = 1` is that sum; with `guard < 0`, in metres of water. An unfilled or uplifted cell
+# takes its water from a difference of heads (iterate_water), which holds it only to the round-off of the head, so there
+# the divisor is no less than `hguard (|h| + |zb|)`.
+@parallel_indices (ix, iy) function water_budget_residual_kernel!(r, guard, hguard, mask, Wo, q_x, q_y, mdot, melt_open, ieb, dx, dy, dt, rho_w, b, h, zb, po, N, stor, stor_up, b_min, b_max, ggrav, gc, beta, abs_ub, A_visc, rho_i, n_minus_1, bump, b_next, be_old, e_v)
     if ix <= size(r, 1) && iy <= size(r, 2)
         if mask[ix, iy] == GROUNDED
             div = (q_x[ix+1, iy] - q_x[ix, iy]) / dx + (q_y[ix, iy+1] - q_y[ix, iy]) / dy
@@ -374,6 +379,8 @@ limit_head_step!(guard::PicardGuard, s::State, h_prev, p::ModelParameters; fille
             res = W + db_e - (Wo[ix, iy] + dt * (mdot[ix, iy] / rho_w + ieb[ix, iy] - div))
             own = W + abs(db_e) + abs(Wo[ix, iy]) + dt * (abs(mdot[ix, iy] / rho_w) + abs(ieb[ix, iy]))
             scale = max(own, guard * (own + dt * ((abs(q_x[ix+1, iy]) + abs(q_x[ix, iy])) / dx + (abs(q_y[ix, iy+1]) + abs(q_y[ix, iy])) / dy)))
+            water_from_heads(h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav) &&
+                (scale = max(scale, hguard * (abs(h[ix, iy]) + abs(zb[ix, iy]))))
             r[ix, iy] = guard >= 0 ? res / (scale + floatmin(scale)) : res
         else
             r[ix, iy] = zero(dt)

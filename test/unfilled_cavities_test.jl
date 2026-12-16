@@ -599,3 +599,34 @@ end
         end
     end
 end
+
+@testset "Water test: a dry cell passes at the round-off of its head, a wrong one never, on a bed at any elevation" begin
+    # An unfilled or uplifted row takes its water from a difference of heads, so a cell that froze dry (1e-20 m) has a row
+    # water of the head's round-off, a relative residual of 1 that no iteration reduces.
+    n, dt, b0 = 3, 86400.0, 0.0077
+    grid = Grid(n, n, 1e3, 1e3)
+    p, gc = ModelParameters(), ExplicitGapCoupling() # G = b
+    ps = PicardSolver(500, floattype(1e-6), LUDirectSolver(grid), grid)
+    function cells(z, h; W = 5e-20, freeze = true) # no creep, no sliding, no flux: the gap stays b0 and the sources are the freeze-on
+        s = State(grid)
+        fill!(s.mask, GROUNDED)
+        fill!(s.zb, z); fill!(s.h, h); fill!(s.b, b0); fill!(s.b_next, b0); fill!(s.W, W)
+        fill!(s.po, p.rho_i * p.g * 30); s.N .= max.(0, s.po .- p.rho_w * p.g .* max.(0, s.h .- s.zb))
+        fill!(s.stor, 1 / dt); fill!(s.stor_up, 1 / dt)
+        freeze && fill!(s.mdot, -p.rho_w * W / dt)
+        return s
+    end
+    passes(s; strict) = Shakti.water_converged(ps, s, grid, p, gc, dt; strict)
+    for z in (0.0, 1000.0, 4500.0), strict in (true, false)
+        dry = nextfloat(floattype(z) - floattype(b0)) # the head of an empty gap, one rounding above
+        s = cells(z, dry)
+        @test Shakti.water_from_heads(s.h[2, 2], s.zb[2, 2], s.po[2, 2], s.stor[2, 2], s.stor_up[2, 2], p.rho_w, p.g)
+        @test passes(s; strict)
+        @test !passes(cells(z, dry + 1e-8); strict)                            # 1e-8 m of water from nowhere in a dry cell
+        @test !passes(cells(z, z - b0 + 1.1e-3; W = 1e-3, freeze = false); strict) # 10 % too much water, the least a stop of limit_head_step! leaves
+        @test passes(cells(z, z - b0 + 1e-3; W = 1e-3, freeze = false); strict)
+        ho = z + s.po[2, 2] / (p.rho_w * p.g)
+        @test !passes(cells(z, ho + 1.1e-3; W = b0 + 1e-3, freeze = false); strict) == strict # lifted 0.1 mm too high: 0.6 % of the cell's terms
+    end
+    @test !Shakti.water_from_heads(4510.0, 4500.0, p.rho_i * p.g * 30, 1 / dt, 1 / dt, p.rho_w, p.g) # filled: no exemption
+end

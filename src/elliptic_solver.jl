@@ -458,7 +458,10 @@ leave it, `W + dt (mdot/rho_w + ieb - div q)` (`W` the water at the start of the
 (`p.e_v > 0`, from `s.b_e`) ([`update_water_budget!`](@ref)), or to `atol` metres of water when `atol > 0`. Relative, the
 residual is measured against the cell's own terms (its water then and before, and `dt` times its sources), to `tol` but
 no less than `wtol` (`WATER_TOL` = 1e-3; 0 under [`FilledCavities`](@ref), see `water_test_tol` in `run.jl`), and passes as well within 100 eps of the sum of the magnitudes of all its terms, its face
-fluxes as well (the scale of the balance's round-off). The face fluxes are left out of the scale on purpose: a cell the water
+fluxes as well (the scale of the balance's round-off). An unfilled or uplifted cell's row takes its water from a difference
+of heads, `G + (h - zb)` or `G + (h - h_o)`, which resolves it only to the round-off of the head, so such a cell also passes within
+100 eps of `|h| + |zb|` (1e-10 m at 2 km). Without it a cell that had frozen dry (1e-20 m of water, a row at 1e-16 m) kept a
+relative residual of 1 whatever the head, and the step ran to the iteration cap (Antarctica at 16 km). The face fluxes are left out of the scale on purpose: a cell the water
 flows through carries many times its own input, and on a free-surface layer (`fs_factor = 4`, `fs_omega = 2`,
 millimetres of water) a head 1e-5 m off upstream changed the flux of a face by 1 % and the cell's water by a third of its
 input, at 0.6 % of the throughflow. `strict = false` is the earlier test, against all the cell's terms to `tol` but no less
@@ -468,7 +471,7 @@ where the head rows conserve exactly `b_w` ([`ImplicitUpwind`](@ref), [`Consiste
 [`UnfilledCavities`](@ref), see `water_check_dt` in `run.jl`). The head test alone passes wherever a limit of
 [`limit_head_step!`](@ref) stops the iterate, since the head then hardly moves, although the rows are not solved
 there: on a thin-ice slab (1-day steps) such steps created and destroyed up to 100 times the melt (code guide, pitfalls).
-The test also does not depend on the elevation of the bed, as the relative head test does. Both tests also ask that no
+Neither test depends on the vertical datum, the water test beyond that round-off. Both tests also ask that no
 `GROUNDED` cell's budget fall below `-WATER_DRY_TOL` = 1e-6 m, water the floor `W >= 0` of [`update_water_budget!`](@ref)
 would create: a nearly dry cell that passes `atol` with a negative budget (Greenland 2 km, 1e-4 m under `atol = 1e-3`)
 otherwise created water no unconverged step accounted for.
@@ -487,7 +490,8 @@ function water_converged(ps::PicardSolver, s::State, g::Grid, p::ModelParameters
     T = eltype(ps.delta_h)
     rtol = T(max(ps.tol, strict ? wtol : WATER_TOL_FLOOR))
     guard = ps.atol > 0 ? -one(T) : strict ? 100 * eps(T) / rtol : one(T)
-    @parallel water_budget_residual_kernel!(ps.delta_h, guard, s.mask, s.W, s.q_x, s.q_y, s.mdot, s.melt_open, s.ieb, g.dx, g.dy, floattype(wdt), p.rho_w, s.b, s.h, s.zb, s.po, s.N,
+    hguard = 100 * eps(T) / rtol
+    @parallel water_budget_residual_kernel!(ps.delta_h, guard, hguard, s.mask, s.W, s.q_x, s.q_y, s.mdot, s.melt_open, s.ieb, g.dx, g.dy, floattype(wdt), p.rho_w, s.b, s.h, s.zb, s.po, s.N,
                                             s.stor, s.stor_up, p.b_min, p.b_max, p.g, gc, s.beta, s.abs_ub, s.A_visc, p.rho_i, p.n_minus_1_exp, s.bump, s.b_next, s.b_e, p.e_v)
     r_max = mapreduce(abs, max, ps.delta_h; init = zero(eltype(ps.delta_h)))
     (ps.atol > 0 ? r_max < ps.atol : r_max < max(rtol, 100 * eps(T))) || return false

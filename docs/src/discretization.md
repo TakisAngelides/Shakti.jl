@@ -624,8 +624,12 @@ thickness is the one the gap update leaves, so the residual is water created or 
 head tolerance itself. With ``10^{-3}``, the original sheet with `ConsistentGapCoupling` still lost
 ``3 \times 10^{-6}`` of its input in the bowl test at 6 h steps, and ``10^{-8}`` with ``\epsilon_h``.
 
-Two exceptions keep the test from failing on round-off and next to uplift blisters. A cell also passes when
-``|r_P|`` is within 100 machine epsilons of the sum of all its terms, fluxes included. And after ten iterates
+Three exceptions keep the test from failing on round-off and next to uplift blisters. A cell also passes when
+``|r_P|`` is within 100 machine epsilons of the sum of all its terms, fluxes included. An unfilled or uplifted
+cell also passes when ``|r_P|`` is within 100 machine epsilons of ``|h_P| + |z_{b,P}|``, about ``10^{-10}`` m
+at an elevation of 2 km. Its row takes the water from a difference of heads, ``h - z_b`` or ``h - h_o``, and cannot resolve
+it below the round-off of the head. A cell that has frozen dry can hold ``10^{-20}`` m of water while its row
+gives ``10^{-16}`` m, a relative residual of 1 that no iteration can reduce. And after ten iterates
 whose head has converged but whose water has not, the test is relaxed to ``10^{-2}`` of all the cell's terms,
 fluxes included. This admits cells next to an uplift blister, whose residual can level off near ``10^{-3}``
 of the throughflow.
