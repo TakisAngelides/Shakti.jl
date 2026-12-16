@@ -205,6 +205,37 @@
             @test state.mask[2, 2] == GROUNDED             # a corner neighbour keeps its other drainage
         end
 
+        @testset "freeze_closed_patches: an enclosed GROUNDED patch is frozen, an open one is not" begin
+            # GROUNDED is i = 2:5, j = 2:6 (LAND at i = 1, OCEAN at i = 6, OTHER_BASIN at j = 1). A frozen wall
+            # (i = 2 and 5 for j = 3:6, and (3, 3), (4, 3)) encloses the patch i = 3:4, j = 4:6 against the domain edge;
+            # the cells left at j = 2 still reach LAND and OCEAN.
+            mask = base_mask()
+            state = State(grid)
+            set_initial_conditions!(state, grid, p, sl, mask, A_visc, zb, zs, b, G, ub_x, ub_y, ieb, taub_x, taub_y)
+            wall = [[(2, j) for j in 3:6]; [(5, j) for j in 3:6]; [(3, 3), (4, 3)]]
+            T_prime_b = zeros(nx, ny)
+            for (i, j) in wall
+                T_prime_b[i, j] = -5.0
+            end
+            s1 = deepcopy(state); s2 = deepcopy(state)
+            r1 = update_frozen_mask!(s1, p, T_prime_b)      # default: single cells only, and none is isolated
+            @test r1.n_frozen == 10 && r1.n_isolated == 0
+            @test all(s1.mask[i, j] == GROUNDED for i in 3:4, j in 4:6)
+            pc = ModelParameters(e_v = 0.0, p_atm = 1000.0, b_min = 1e-3, freeze_closed_patches = true)
+            W0 = Array(s2.W)
+            r2 = update_frozen_mask!(s2, pc, T_prime_b)
+            @test r2.n_frozen == 10 && r2.n_isolated == 6
+            @test all(s2.mask[i, j] == FROZEN_BED for i in 3:4, j in 4:6) && all(s2.b[i, j] == 0 for i in 3:4, j in 4:6)
+            @test r2.discarded_b ≈ sum(W0[i, j] for (i, j) in wall) + sum(W0[3:4, 4:6])
+            @test all(s2.mask[i, 2] == GROUNDED for i in 2:5)                  # the open patch keeps its outlets
+            @test freeze_isolated!(s2, pc) == 0                                 # nothing left enclosed
+            m = fill(GROUNDED, 6, 4); m[1, :] .= FROZEN_BED; m[3, :] .= FROZEN_BED; m[6, 2] = OCEAN
+            c = Shakti.closed_patch_cells(m)
+            @test all(c[2, :]) && !any(c[4:6, :]) && !any(c[1, :]) && !any(c[3, :])   # row 2 enclosed, 4:5 drains to the ocean
+            m[2, 1] = LAND
+            @test !any(Shakti.closed_patch_cells(m))                            # one LAND neighbour opens the patch
+        end
+
         @testset "englacial water is discarded and reported with the cell, and starts at zero on thaw" begin
             mask = base_mask()
             state = State(grid)

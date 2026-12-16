@@ -137,7 +137,7 @@ end
 $(TYPEDSIGNATURES)
 
 Freezes ([`freeze_cells!`](@ref)) every `GROUNDED` cell none of whose four neighbours is `GROUNDED`,
-`LAND` or `OCEAN`: all its faces are closed (frozen, `OTHER_BASIN` or the domain edge), so its water
+`LAND` or `OCEAN` (with `p.freeze_closed_patches`, every enclosed patch: see `closed_patch_cells`): all its faces are closed (frozen, `OTHER_BASIN` or the domain edge), so its water
 has nowhere to go and, where its creep term vanishes (e.g. `N = 0` under `N_min = 0`), its head-equation
 row is all zero and the solve fails. Freezing such a cell can isolate no other one (an isolated cell has
 no `GROUNDED` neighbour), so one pass suffices. One stencil kernel and a count, run where the mask
@@ -148,13 +148,55 @@ freeze_isolated!(s::State, p::ModelParameters) = freeze_isolated_water!(s, p)[1]
 
 # freeze_isolated!, also returning the water (W + b_e, m summed over cells) the frozen cells held.
 function freeze_isolated_water!(s::State, p::ModelParameters)
-    iso = similar(s.mask, Bool)
-    @parallel (1:size(s.mask, 1), 1:size(s.mask, 2)) isolated_cells_kernel!(iso, s.mask)
+    if p.freeze_closed_patches
+        iso = closed_patch_cells(s.mask)
+    else
+        iso = similar(s.mask, Bool)
+        @parallel (1:size(s.mask, 1), 1:size(s.mask, 2)) isolated_cells_kernel!(iso, s.mask)
+    end
     n_iso = count(iso)
     n_iso == 0 && return (n_iso, zero(eltype(s.b)))
     w_iso = held_water(s, iso) # read before freeze_cells! zeroes it
     freeze_cells!(s, p, iso)
     return (n_iso, w_iso)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The cells of every enclosed `GROUNDED` patch, as a `Bool` array of `mask`'s type: a patch is a 4-connected set of
+`GROUNDED` cells, and it is enclosed when none of its cells has a `LAND` or `OCEAN` neighbour, so its border is
+`FROZEN_BED`, `OTHER_BASIN` and the domain edge only. A single isolated cell (`isolated_cells_kernel!`) is the
+one-cell case. Used by [`freeze_isolated!`](@ref) under `ModelParameters(freeze_closed_patches = true)`. A flood fill
+on the host copy of the mask (run where the mask changes, not per step); the result is copied back to `mask`'s device.
+"""
+function closed_patch_cells(mask::AbstractMatrix)
+    m = Array(mask)
+    nx, ny = size(m)
+    seen   = falses(nx, ny)
+    closed = falses(nx, ny)
+    stack  = Tuple{Int, Int}[]
+    patch  = Tuple{Int, Int}[]
+    for j in 1:ny, i in 1:nx
+        (m[i, j] == GROUNDED && !seen[i, j]) || continue
+        seen[i, j] = true
+        empty!(patch); push!(stack, (i, j)); outlet = false
+        while !isempty(stack)
+            a, c = pop!(stack); push!(patch, (a, c))
+            for (u, v) in ((a - 1, c), (a + 1, c), (a, c - 1), (a, c + 1))
+                (1 <= u <= nx && 1 <= v <= ny) || continue
+                mv = m[u, v]
+                (mv == LAND || mv == OCEAN) && (outlet = true)
+                if mv == GROUNDED && !seen[u, v]
+                    seen[u, v] = true; push!(stack, (u, v))
+                end
+            end
+        end
+        outlet || for (a, c) in patch; closed[a, c] = true; end
+    end
+    out = similar(mask, Bool)
+    copyto!(out, closed)
+    return out
 end
 
 """
