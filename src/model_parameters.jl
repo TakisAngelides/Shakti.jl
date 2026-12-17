@@ -30,6 +30,7 @@ struct ModelParameters{F <: AbstractFloat, NE1, NE2, NE3}
     T_hysteresis::F   # thaw threshold sits this far (K, >= 0) above T_freeze: a FROZEN_BED cell thaws once T_prime_b >= T_freeze + T_hysteresis; 0 => single threshold, no hysteresis
     fs_factor::F      # laminar transmissivity of a free-surface (unfilled) layer relative to b^3 g/(12 nu): 1 = off (SHAKTI), 4 = g W^3/(3 nu) (free_surface_weight, water_flux.jl)
     fs_omega::F       # omega multiplier in a free-surface layer: 1 = off, 2 = the Reynolds number of the mirrored duct, 2|q|/nu
+    held_slope_cap::F # SchemeGapUpdate rows: cap the unclamped Newton slope of a gap held at b_min at this multiple of the row's coupling to its neighbours (faces + ImplicitUpwind Newton terms); Inf = off (scheme_head_terms)
     fs_blend::F       # empty depth zb - h, as a fraction of the gap b, over which a cell goes from duct (weight 0) to free surface (weight 1); 0 = a jump at h = zb
     mdot_includes_G::Bool           # include the geothermal-flux term in compute_mdot! (see MeltTerms, melt_rate.jl)
     mdot_includes_frictional::Bool  # include the frictional (sliding) heating term in compute_mdot!
@@ -170,6 +171,18 @@ the start of the step is at most `SHUT_WATER` = 1e-4 m: an uplift layer can lift
 faces then switched between closed and the transmissivity of its water between Picard iterations. Leave it off where
 `b_min` is large enough to conduct (the original sheet's `1e-3`).
 
+`held_slope_cap` (default `Inf`, off) applies to the head rows of [`ConsistentGapCoupling`](@ref) with a scheme gap update
+(`scheme_head_terms`, `linear_solver.jl`). Where the clamp holds a filled cell's gap at `b_min`, the row's Newton slope
+`gd` is the unclamped update's, which can be many orders above the cell's face coefficients `Kf`: the iteration then closes
+only `Kf/(gd + Kf)` of the remaining head step per iteration. A dry cell that must go unfilled to feed its freeze-on
+then crawls toward `zb` by millimetres. On Antarctica at 16 km with dt = 1 day a cell 155 m above `zb` with `gd/Kf ~ 1e7`
+did not converge in 50 000 Picard iterations. A finite `held_slope_cap = c` caps that slope at `c*Kf`, so each iteration
+closes at least `1/(1 + c)` of the step. Here `Kf` is the row's whole coupling to its neighbours: the face coefficients
+plus, under [`ImplicitUpwind`](@ref), its Newton terms, which can exceed the face coefficients of a dry cell fed by a wet
+neighbour by many orders (a cap at the face coefficients alone left such a row nearly singular). With `c = 1` that step
+converged in 11 iterations, and `c` from 0.1 to 10 gave the same result (head within 2e-8 m). The source keeps the clamped gap, so a converged step solves the same equations; only
+the path changes, and converged heads differ by up to the Picard tolerance.
+
 `outflow_only_land` and `outflow_only_ocean` (default `true`) let a `LAND` or `OCEAN` face pass water out of the grounded
 ice only. A face whose fixed head lies above the cell's is closed (`compute_face_masks!`, `mask.jl`).
 `outflow_only_ocean = false` lets seawater into the bed. [`ShaktiSheet`](@ref)`(original = true)` sets both to `false` in
@@ -260,6 +273,7 @@ function ModelParameters(;
     T_hysteresis = 0.5, # K; 0 disables hysteresis (a cell hovering at the threshold can then freeze/thaw repeatedly, resetting b/pw each time)
     fs_factor = 4.0, # free-surface layer on (unfilled cavities only), 1 = off
     fs_omega = 2.0,  # 1 = off
+    held_slope_cap = Inf, # off; 1 converges the dry freezing cells (see the note above)
     fs_blend = 0.65, # >= fs_blend_monotone(4, 2) = 0.645: the transmissivity never falls as the head rises
     mdot_includes_G = true,
     mdot_includes_frictional = true,
@@ -284,6 +298,7 @@ function ModelParameters(;
         throw(ArgumentError("gap_opening_melt must be :full or :exclude_uniform (got :$gap_opening_melt)"))
     frictional_heat_abs in (:cell, :face) ||
         throw(ArgumentError("frictional_heat_abs must be :cell or :face (got :$frictional_heat_abs)"))
+    held_slope_cap > 0 || throw(ArgumentError("held_slope_cap must be > 0 (got $held_slope_cap); Inf turns it off"))
     frictional_heat_margin in (:half, :full) ||
         throw(ArgumentError("frictional_heat_margin must be :half or :full (got :$frictional_heat_margin)"))
 
@@ -293,7 +308,7 @@ function ModelParameters(;
     inv_n_exp = canonical_exponent(1 / n_F)
 
     return ModelParameters(
-        F(rho_w), F(rho_sw), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(fs_blend),
+        F(rho_w), F(rho_sw), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(held_slope_cap), F(fs_blend),
         mdot_includes_G, mdot_includes_frictional, mdot_includes_potential, mdot_includes_sensible, mdot_includes_qT, gap_opening_melt,
         frictional_heat_abs, frictional_heat_margin, limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), Bool(smooth_water_cap), Bool(freeze_closed_patches), n_exp, n_minus_1_exp, inv_n_exp
     )

@@ -585,8 +585,10 @@ struct SchemeGapUpdate{GS, CLS, F} <: AbstractGapCoupling
     b_c::F
     dry_floor::Bool
     shut::Bool
+    slope_cap::F # held_slope_cap (ModelParameters): Inf = off
 end
 SchemeGapUpdate{GS, CLS, F}(dt, br, lr, b_c, dry_floor) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(dt, br, lr, b_c, dry_floor, false)
+SchemeGapUpdate{GS, CLS, F}(dt, br, lr, b_c, dry_floor, shut) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(dt, br, lr, b_c, dry_floor, shut, F(Inf))
 
 """
 $(TYPEDSIGNATURES)
@@ -615,7 +617,7 @@ end
 # `br`, so the fully implicit gap update the head rows assume matches compute_b_fully_implicit_kernel!. A no-op for the
 # explicit coupling, and bit for bit `br` without uplift.
 @inline cell_gap(gc::AbstractGapCoupling, bump) = gc
-@inline cell_gap(gu::SchemeGapUpdate{GS, CLS, F}, bump) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(gu.dt, F(bump), gu.lr, gu.b_c, gu.dry_floor, gu.shut)
+@inline cell_gap(gu::SchemeGapUpdate{GS, CLS, F}, bump) where {GS, CLS, F} = SchemeGapUpdate{GS, CLS, F}(gu.dt, F(bump), gu.lr, gu.b_c, gu.dry_floor, gu.shut, gu.slope_cap)
 @inline cell_gap(gu::DiffusiveGapUpdate{F}, bump) where F = DiffusiveGapUpdate{F}(gu.dt, F(bump), gu.lr)
 
 # Head-row terms (source `gs`, diagonal `gd`) of a GROUNDED cell with the gap change of the gap scheme (SchemeGapUpdate):
@@ -645,7 +647,7 @@ end
 
 # Every regime stores its end-of-step water against the water present W (State.W, at the start of the step): the gap,
 # less last step's empty volume, plus last step's uplift layer.
-@inline function scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W, bh = b)
+@inline function scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W, bh = b, kf = zero(b))
     inv_dt = 1 / gu.dt
     if stor_up > 0 && h > zb + po / (rho_w * ggrav)
         Gu = scheme_gap(gu, b, b_min, b_max, mo, beta, abs_ub, A, zero(N), rho_i, n_minus_1)
@@ -676,6 +678,16 @@ end
         Um = gap_update(gu, b, mo, beta, abs_ub, A * pow(abs(N - δ), n_minus_1) * (N - δ), rho_i)
         Up = gap_update(gu, b, mo, beta, abs_ub, A * pow(abs(N + δ), n_minus_1) * (N + δ), rho_i)
         gd = rho_w * ggrav * max(zero(b), (Um - Up) / (2δ)) * inv_dt
+        # held_slope_cap (ModelParameters, off at Inf): a slope above c*Kf closes less than 1/(1 + c) of the remaining step
+        # per iteration. A cell that has to leave the filled regime (go unfilled to feed its freeze-on) then crawls: AIS-16,
+        # dt = 1 day, a dry freezing cell 155 m above zb had gd ~ 1e7 Kf and moved 4 mm an iteration (no convergence in 50 000
+        # iterations); capped at Kf it converged in 11. kf is the row's whole coupling to its neighbours: the face
+        # coefficients plus, under ImplicitUpwind, the Newton terms (newton_coupling). Those reach 1e14 times the face
+        # coefficients of a dry cell fed by a wet donor (AIS-16 coupled to Yelmo, day 107), and a cap at the face
+        # coefficients alone left that row a diagonal of 3e-15 of its largest entry (cuDSS: perturbed pivot). Capped at the
+        # whole coupling, gd > 0 keeps the row diagonally dominant, and the converged step solves the same equations (only
+        # the slope changes).
+        kf > 0 && isfinite(gu.slope_cap) && (gd = min(gd, gu.slope_cap * kf))
     end
     return mdot / rho_w - (G0 - W) * inv_dt + gd * h, gd
 end
@@ -754,11 +766,11 @@ end
 
 # Dispatch of the GROUNDED-cell head terms on the gap coupling: ExplicitGapCoupling is the original code, unchanged.
 # bn, gbn: State.b_next and State.db_next, read by DiffusiveGapUpdate only.
-@inline head_gap_terms(::ExplicitGapCoupling, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn) =
+@inline head_gap_terms(::ExplicitGapCoupling, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn, kf = zero(b)) =
     cavity_head_terms(b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W)
-@inline head_gap_terms(gu::SchemeGapUpdate, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn) =
-    scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W, gu.shut ? bn : b)
-@inline head_gap_terms(gu::DiffusiveGapUpdate, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn) =
+@inline head_gap_terms(gu::SchemeGapUpdate, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn, kf = zero(b)) =
+    scheme_head_terms(gu, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, h, zb, po, stor, rho_w, rho_i, ggrav, n_minus_1, stor_up, W, gu.shut ? bn : b, kf)
+@inline head_gap_terms(gu::DiffusiveGapUpdate, b, b_min, b_max, mdot, mo, beta, abs_ub, A, N, lc, h, zb, po, stor, rho_w, rho_i, ggrav, n, n_minus_1, stor_up, W, bn, gbn, kf = zero(b)) =
     diffusive_head_terms(gu, b, mdot, h, zb, po, stor, rho_w, ggrav, stor_up, W, bn, gbn)
 
 @inline head_closed_cell(::ExplicitGapCoupling, b, b_min, b_max, zb, po, mdot, mo, beta, abs_ub, ieb, dsrc, A, lc, rho_w, rho_i, ggrav, n, n_minus_1, N_min, N_max, stor, stor_up, W) =
@@ -880,6 +892,20 @@ end
 # coupling to it and J/dx*h_nb^k from the rhs (an OCEAN/LAND donor has J = 0). The diagonal grows and the
 # off-diagonal entries stay <= 0, so the matrix keeps the M-matrix sign pattern of implicit upwind advection, but
 # it is no longer symmetric. Val{false} (every other K-face scheme): nothing, compiled away.
+# The coupling of row P to its neighbours through the ImplicitUpwind Newton terms (add_water_depth_newton!,
+# add_blend_newton!): the sum over its faces of |Jw|/dx and Jg/dx^2, an upper bound of what they add to the row's
+# off-diagonal entries. Zero without them (Val{false}). Read by held_slope_cap only (scheme_head_terms).
+@inline newton_coupling(::Val{false}, Jw_x, Jw_y, Jg_x, Jg_y, ix, iy, nx, ny, dx, dy, dx2, dy2) = zero(dx)
+
+@inline function newton_coupling(::Val{true}, Jw_x, Jw_y, Jg_x, Jg_y, ix, iy, nx, ny, dx, dy, dx2, dy2)
+    c = zero(dx)
+    ix < nx && (c += abs(Jw_x[ix+1, iy]) / dx + max(Jg_x[ix+1, iy], zero(dx)) / dx2)
+    ix > 1  && (c += abs(Jw_x[ix, iy]) / dx   + max(Jg_x[ix, iy], zero(dx)) / dx2)
+    iy < ny && (c += abs(Jw_y[ix, iy+1]) / dy + max(Jg_y[ix, iy+1], zero(dy)) / dy2)
+    iy > 1  && (c += abs(Jw_y[ix, iy]) / dy   + max(Jg_y[ix, iy], zero(dy)) / dy2)
+    return c
+end
+
 @inline add_water_depth_newton!(::Val{false}, nzval, rhs, row, idxP, idxE, idxW, idxN, idxS, Jw_x, Jw_y, h, ix, iy, nx, ny, dx, dy) = nothing
 
 @inline function add_water_depth_newton!(::Val{true}, nzval, rhs, row, idxP, idxE, idxW, idxN, idxS, Jw_x, Jw_y, h, ix, iy, nx, ny, dx, dy)
@@ -1027,7 +1053,7 @@ end
                                             diffusion_source(diffusion_on, D_x, D_y, mask, b, ix, iy, nx, ny, dx2, dy2),
                                             A_visc[ix, iy], lc[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, N_min, N_max, stor[ix, iy], stor_up[ix, iy], W[ix, iy])
             else
-                gs, gd = head_gap_terms(cell_gap(gc, bump[ix, iy]), b[ix, iy], b_min, b_max, mdot[ix, iy], melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], lc[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, stor_up[ix, iy], W[ix, iy], b_next[ix, iy], db_next[ix, iy])
+                gs, gd = head_gap_terms(cell_gap(gc, bump[ix, iy]), b[ix, iy], b_min, b_max, mdot[ix, iy], melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], lc[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, stor_up[ix, iy], W[ix, iy], b_next[ix, iy], db_next[ix, iy], (aE + aW + aN + aS) + newton_coupling(newton_on, Jw_x, Jw_y, Jg_x, Jg_y, ix, iy, nx, ny, dx, dy, dx2, dy2))
                 gs, gd = gs + dsrc_dh[ix, iy] * h[ix, iy], gd + dsrc_dh[ix, iy] # melt_newton: the source's response to the head through the melt opening, Newton-linearised (compute_b_w_iterate!)
                 sd, srhs = englacial_storage_terms(e_v, dt, h[ix, iy], be_old[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav)
                 aP = (aE + aW + aN + aS) + sd + gd # diffusion + englacial storage (zero for e_v = 0) + the gap terms' diagonal (the Newton-linearised creep closure)
@@ -1147,7 +1173,7 @@ end
                                             diffusion_source(diffusion_on, D_x, D_y, mask, b, ix, iy, nx, ny, dx2, dy2),
                                             A_visc[ix, iy], lc[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, N_min, N_max, stor[ix, iy], stor_up[ix, iy], W[ix, iy])
             else
-                gs, gd = head_gap_terms(cell_gap(gc, bump[ix, iy]), b[ix, iy], b_min, b_max, mdot[ix, iy], melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], lc[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, stor_up[ix, iy], W[ix, iy], b_next[ix, iy], db_next[ix, iy])
+                gs, gd = head_gap_terms(cell_gap(gc, bump[ix, iy]), b[ix, iy], b_min, b_max, mdot[ix, iy], melt_open[ix, iy], beta[ix, iy], abs_ub[ix, iy], A_visc[ix, iy], N[ix, iy], lc[ix, iy], h[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], rho_w, rho_i, ggrav, n, n_minus_1, stor_up[ix, iy], W[ix, iy], b_next[ix, iy], db_next[ix, iy], (aE_ij + aW_ij + aN_ij + aS_ij) + newton_coupling(newton_on, Jw_x, Jw_y, Jg_x, Jg_y, ix, iy, nx, ny, dx, dy, dx2, dy2))
                 gs, gd = gs + dsrc_dh[ix, iy] * h[ix, iy], gd + dsrc_dh[ix, iy] # melt_newton: the source's response to the head through the melt opening, Newton-linearised (compute_b_w_iterate!)
                 sd, srhs = englacial_storage_terms(e_v, dt, h[ix, iy], be_old[ix, iy], zb[ix, iy], po[ix, iy], stor[ix, iy], stor_up[ix, iy], rho_w, ggrav)
                 aP[ix, iy] = (aE_ij + aW_ij + aN_ij + aS_ij) + sd + gd
