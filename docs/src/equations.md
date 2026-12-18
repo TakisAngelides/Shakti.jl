@@ -277,7 +277,7 @@ boundary conditions:
 
 | Mask | Condition |
 |:-----|:----------|
-| `OCEAN` | ``h = z_b + \left(p_{\mathrm{atm}} - \rho_{sw} g \min(z_b, 0)\right) / (\rho_w g)``: the pressure of the ocean at the bed |
+| `OCEAN` | ``h = z_b + \left(p_{\mathrm{atm}} - \rho_{sw} g \min(z_b - z_{sl}, 0)\right) / (\rho_w g)``: the pressure of the ocean at the bed, under a sea surface at ``z_{sl}`` |
 | `LAND` | ``h = z_b + p_{\mathrm{atm}} / (\rho_w g)``: water leaves at atmospheric pressure |
 | `OTHER_BASIN` | no flux across the face, ``\mathbf{q}\cdot\mathbf{n} = 0``, i.e. ``\partial \hat{h} / \partial n = 0``; the cell is not solved, so its head ``h`` stays at its initial value for the whole run, which is the one of `LAND`, ``h = z_b + p_{\mathrm{atm}} / (\rho_w g)`` |
 | `FROZEN_BED` | no flux across the face, ``\mathbf{q}\cdot\mathbf{n} = 0``, i.e. ``\partial \hat{h} / \partial n = 0``; the cell is not solved and holds no water: ``b = 0``, ``W = 0``, ``p_w = 0``, so ``h = z_b`` and ``N = p_o`` |
@@ -295,6 +295,7 @@ The default values of `ModelParameters`:
 | Symbol | Keyword | Default | Meaning |
 |:-------|:--------|:--------|:--------|
 | ``\rho_w``, ``\rho_i``, ``\rho_{sw}`` | `rho_w`, `rho_i`, `rho_sw` | 1000, 910, 1027 kg m⁻³ | densities of water, ice and sea water |
+| ``z_{sl}`` | `z_sl` | 0 m | sea level, in the datum of ``z_b`` |
 | ``g`` | `g` | 9.81 m s⁻² | gravity |
 | ``\nu`` | `nu` | 1.787 × 10⁻⁶ m² s⁻¹ | kinematic viscosity of water |
 | ``\omega`` | `omega` | 10⁻³ | laminar–turbulent transition [Sommers2018](@cite) |

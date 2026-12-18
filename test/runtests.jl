@@ -26,6 +26,7 @@ using CSV
     include("diffusion_test.jl")
     include("consistency_test.jl")
     include("sheet_test.jl")
+    include("sea_level_test.jl")
     include("ieb_external_test.jl")
     include("gap_opening_melt_test.jl")
     include("frictional_heat_test.jl")

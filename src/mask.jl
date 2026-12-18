@@ -21,10 +21,11 @@ Mask value: dynamic hydrology solved here (Picard/Poisson elliptic solve + gap-h
 const GROUNDED = 0.0
 
 """
-Mask value: Dirichlet boundary, `pw = p_atm - rho_sw*g*min(zb, 0)` (`zb` = bedrock elevation
-relative to sea level, positive up, so a marine bed at `zb < 0` gets the correct hydrostatic
-pressure at depth `-zb`; `rho_sw` is seawater density, since this is the ocean's own hydrostatic
-pressure rather than the subglacial drainage system's).
+Mask value: Dirichlet boundary, `pw = p_atm - rho_sw*g*min(zb - z_sl, 0)` (`zb` = bedrock elevation,
+positive up, and `z_sl` = sea level in the same datum, `ModelParameters`' `z_sl`, 0 by default, so a
+marine bed at `zb < z_sl` gets the correct hydrostatic pressure at depth `z_sl - zb`; `rho_sw` is
+seawater density, since this is the ocean's own hydrostatic pressure rather than the subglacial
+drainage system's).
 """
 const OCEAN = 1.0
 

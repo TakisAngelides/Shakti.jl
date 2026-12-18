@@ -9,6 +9,7 @@ one with the keyword constructor below rather than this positional one directly.
 struct ModelParameters{F <: AbstractFloat, NE1, NE2, NE3}
     rho_w::F   # density of (subglacial/fresh) water
     rho_sw::F  # density of ocean (sea) water, used only for the OCEAN Dirichlet BC's hydrostatic pressure
+    z_sl::F    # sea level (m), in the same datum as zb: the ocean surface above an OCEAN cell's bed, used only for the OCEAN Dirichlet BC's hydrostatic pressure
     rho_i::F   # density of ice
     g::F       # gravitational acceleration
     nu::F      # kinematic viscosity of water
@@ -184,6 +185,14 @@ converged in 11 iterations, and `c` from 0.1 to 10 gave the same result (head wi
 `b_min` keeps the unclamped slope: it fills and releases the clamp, and capped its head swung between `zb` and flotation. The source keeps the clamped gap, so a converged step solves the same equations; only
 the path changes, and converged heads differ by up to the Picard tolerance.
 
+`z_sl` (default `0.0`, m) is the sea level in the datum of the bed elevation `zb`. It sets the pressure at an `OCEAN`
+cell, that of the sea water above its bed, `pw = p_atm + rho_sw*g*max(z_sl - zb, 0)` (`dirichlet_head`,
+`linear_solver.jl`, and [`apply_boundary_pw!`](@ref)), so its fixed head is `h = zb + (p_atm + rho_sw*g*(z_sl - zb))/(rho_w*g)`
+where the bed lies below sea level. An `OCEAN` cell whose bed lies above `z_sl` takes `p_atm`. Leave it at 0 when `zb` is
+given relative to sea level; set it when `zb` is relative to another datum, or for a sea level that differs from the
+datum's (a past or projected sea level). Nothing else in the model refers to sea level: the mask, and with it which cells
+are `OCEAN`, is the caller's.
+
 `outflow_only_land` and `outflow_only_ocean` (default `true`) let a `LAND` or `OCEAN` face pass water out of the grounded
 ice only. A face whose fixed head lies above the cell's is closed (`compute_face_masks!`, `mask.jl`).
 `outflow_only_ocean = false` lets seawater into the bed. [`ShaktiSheet`](@ref)`(original = true)` sets both to `false` in
@@ -253,6 +262,7 @@ function ModelParameters(;
     F::Type{<:AbstractFloat} = floattype,
     rho_w = 1000.0,
     rho_sw = 1027.0,
+    z_sl = 0.0, # sea level in zb's datum; 0 when zb is given relative to sea level
     rho_i = 910.0,
     g = 9.81,
     nu = 1.787e-6,
@@ -309,7 +319,7 @@ function ModelParameters(;
     inv_n_exp = canonical_exponent(1 / n_F)
 
     return ModelParameters(
-        F(rho_w), F(rho_sw), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(held_slope_cap), F(fs_blend),
+        F(rho_w), F(rho_sw), F(z_sl), F(rho_i), F(g), F(nu), n_F, F(omega), F(L), F(br), F(lr), F(b_c), F(ct), F(cw), F(p_atm), F(b_min), F(b_max), F(N_min), F(N_max), F(e_v), F(T_freeze), F(T_hysteresis), F(fs_factor), F(fs_omega), F(held_slope_cap), F(fs_blend),
         mdot_includes_G, mdot_includes_frictional, mdot_includes_potential, mdot_includes_sensible, mdot_includes_qT, gap_opening_melt,
         frictional_heat_abs, frictional_heat_margin, limit_freeze_on, Bool(outflow_only_land), Bool(outflow_only_ocean), Bool(close_shut_gaps), Bool(melt_newton), Bool(smooth_water_cap), Bool(freeze_closed_patches), n_exp, n_minus_1_exp, inv_n_exp
     )

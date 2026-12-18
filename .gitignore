@@ -22,6 +22,7 @@
 !/test/diffusion_test.jl
 !/test/consistency_test.jl
 !/test/sheet_test.jl
+!/test/sea_level_test.jl
 !/test/ieb_external_test.jl
 !/test/gap_opening_melt_test.jl
 !/test/picard_options_test.jl

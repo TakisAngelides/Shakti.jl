@@ -124,6 +124,7 @@ geo
 |:---------|:------|:------|:--------|
 | `rho_w` | kg/m3 | `1000` | density of fresh water |
 | `rho_sw` | kg/m3 | `1027` | density of sea water, sets the pressure at `OCEAN` outlets |
+| `z_sl` | m | `0` | sea level in the datum of `zb`, the surface of the sea water above an `OCEAN` outlet |
 | `rho_i` | kg/m3 | `910` | density of ice |
 | `g` | m/s2 | `9.81` | gravitational acceleration |
 | `nu` | m2/s | `1.787e-6` | kinematic viscosity of water |

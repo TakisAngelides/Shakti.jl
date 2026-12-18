@@ -131,7 +131,7 @@ end
 $(TYPEDSIGNATURES)
 
 Sets `s.pw` to its prescribed value in every non-`GROUNDED` cell, leaving `GROUNDED` cells alone:
-`OCEAN` the hydrostatic pressure of the ocean water above `zb`, `LAND`/`OTHER_BASIN` `p.p_atm`, and
+`OCEAN` the hydrostatic pressure of the ocean water above `zb` (up to the sea level `p.z_sl`), `LAND`/`OTHER_BASIN` `p.p_atm`, and
 `FROZEN_BED` exactly 0 (no water at all, so `N = po`; see `FROZEN_BED`'s docstring in mask.jl).
 Used by [`set_initial_conditions!`](@ref) and [`set_mask!`](@ref). Vectorized, so GPU compatible.
 """
@@ -139,8 +139,9 @@ function apply_boundary_pw!(s::State, p::ModelParameters)
     F = eltype(s.pw)
     zero_zb = zero(F)
     zero_pw = F(0.0)
-    @. s.pw = ifelse(s.mask == OCEAN, # hydrostatic pressure of the ocean water above zb
-                      p.p_atm - p.rho_sw * p.g * min(s.zb, zero_zb), # see linear_solver.jl's dirichlet_head (OCEAN branch) for the sign convention
+    z_sl = p.z_sl
+    @. s.pw = ifelse(s.mask == OCEAN, # hydrostatic pressure of the ocean water above zb, up to the sea level z_sl
+                      p.p_atm - p.rho_sw * p.g * min(s.zb - z_sl, zero_zb), # see linear_solver.jl's dirichlet_head (OCEAN branch) for the sign convention
                ifelse((s.mask == LAND) | (s.mask == OTHER_BASIN),
                       p.p_atm,
                ifelse(s.mask == FROZEN_BED,
