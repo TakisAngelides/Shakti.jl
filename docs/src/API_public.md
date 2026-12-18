@@ -218,6 +218,7 @@ compute_abs_ub!
 compute_pw!
 compute_N!
 apply_boundary_pw!
+set_sea_level!
 compute_dhdx!
 compute_dhdy!
 compute_dhdxy!

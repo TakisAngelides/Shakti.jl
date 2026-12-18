@@ -190,7 +190,8 @@ cell, that of the sea water above its bed, `pw = p_atm + rho_sw*g*max(z_sl - zb,
 `linear_solver.jl`, and [`apply_boundary_pw!`](@ref)), so its fixed head is `h = zb + (p_atm + rho_sw*g*(z_sl - zb))/(rho_w*g)`
 where the bed lies below sea level. An `OCEAN` cell whose bed lies above `z_sl` takes `p_atm`. Leave it at 0 when `zb` is
 given relative to sea level; set it when `zb` is relative to another datum, or for a sea level that differs from the
-datum's (a past or projected sea level). Nothing else in the model refers to sea level: the mask, and with it which cells
+datum's (a past or projected sea level). It seeds the per-cell sea level `State.z_sl`, which a host model with a
+sea level that varies in space sets with [`set_sea_level!`](@ref). Nothing else in the model refers to sea level: the mask, and with it which cells
 are `OCEAN`, is the caller's.
 
 `outflow_only_land` and `outflow_only_ocean` (default `true`) let a `LAND` or `OCEAN` face pass water out of the grounded

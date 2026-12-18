@@ -131,6 +131,7 @@ function load_checkpoint!(sim::Simulation, path::String)
             # field is derived, and is rebuilt from b/h by the refresh at the start of the next step.
             haskey(file, String(name)) && copyto!(getfield(state, name), file[String(name)])
         end
+        haskey(file, "z_sl") || fill!(state.z_sl, sim.p.z_sl) # older checkpoints: the uniform sea level of the parameters
         haskey(file, "W") || copyto!(state.W, checkpoint_water(file)) # older checkpoints: the water the split fields held
         # bump (the bump height under the ice base) is lagged with beta, not refreshed by the next step's head refresh:
         # rebuild both from the loaded b, h and W when the checkpoint predates it

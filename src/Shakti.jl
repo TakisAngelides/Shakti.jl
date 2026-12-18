@@ -231,7 +231,7 @@ export set_initial_conditions!
 
 # frozen_bed.jl
 export freeze_cells!, thaw_cells!, update_frozen_mask!, freeze_isolated!
-export set_mask!, apply_boundary_pw!
+export set_mask!, apply_boundary_pw!, set_sea_level!
 
 # checkpoint.jl
 export save_checkpoint, load_checkpoint!

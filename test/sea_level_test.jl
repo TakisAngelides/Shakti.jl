@@ -27,10 +27,10 @@
     zb0 = repeat(reshape(30.0 .- 0.15 .* grid.x, nx, 1), 1, ny)
     zb0[end, 3] = 5.0
     dt = floattype(10800.0)
-    function make_state(p, zb)
+    function make_state(p, zb; z_sl = p.z_sl)
         s = State(grid)
         set_initial_conditions!(s, grid, p, sl, mask, fill(5e-25, nx, ny), zb, zb .+ 500.0, fill(0.01, nx, ny), fill(0.06, nx, ny),
-                                fill(1e-6, nx + 1, ny), zeros(nx, ny + 1), fill(1e-8, nx, ny), zeros(nx + 1, ny), zeros(nx, ny + 1))
+                                fill(1e-6, nx + 1, ny), zeros(nx, ny + 1), fill(1e-8, nx, ny), zeros(nx + 1, ny), zeros(nx, ny + 1); z_sl)
         return s
     end
 
@@ -66,5 +66,27 @@
         run!(c)
         @test all(Array(c.state.h)[nx, j] ≈ Array(a.state.h)[nx, j] + RSW / RW * 20.0 for j in (2, 4, 5, 6))
         @test Array(c.state.h)[nx, 3] ≈ Array(a.state.h)[nx, 3] + RSW / RW * 15.0   # bed at 5 m: 15 m of sea above it instead of none
+    end
+    # A sea level that varies in space (State.z_sl, set_sea_level!): each OCEAN cell takes the sea water above its own
+    # bed; a uniform field is the parameter, bit for bit.
+    @testset "set_sea_level!: per-cell sea level ($name)" for (name, ms) in (
+            "GlaDS2Sheet, LU" => (p, s) -> Simulation(grid, s, 3, dt, p, ConstantMeltInput(), sl;
+                                                       ps = PicardSolver(500, floattype(1e-10), LUDirectSolver(grid), grid)),
+            "ShaktiSheet(original = true), matrix-free CG" => (p, s) -> Simulation(grid, s, 3, dt, p, ConstantMeltInput(), sl;
+                                                       ps = PicardSolver(500, floattype(1e-10), CGIterativeSolver(grid, MatrixFreeLinearSystem; multigrid = false), grid), sheet = ShaktiSheet(original = true)))
+        p0 = ModelParameters(e_v = 0.0)
+        @test all(==(0), Array(make_state(p0, zb0).z_sl))                    # p.z_sl by default
+        @test all(==(7.5), Array(set_sea_level!(make_state(p0, zb0), 7.5).z_sl))
+        c = ms(ModelParameters(e_v = 0.0, z_sl = 20.0), make_state(ModelParameters(e_v = 0.0, z_sl = 20.0), zb0))
+        d = ms(p0, make_state(p0, zb0; z_sl = fill(20.0, nx, ny)))
+        run!(c); run!(d)
+        @test Array(d.state.h) == Array(c.state.h) && Array(d.state.b) == Array(c.state.b)
+        zf = [10.0 * j for i in 1:nx, j in 1:ny]                            # sea level rising with j
+        s = make_state(p0, zb0; z_sl = zf)
+        pw, zb = Array(s.pw), Array(s.zb)
+        @test all(pw[i] ≈ p0.rho_sw * p0.g * max(zf[i] - zb[i], 0.0) for i in findall(==(OCEAN), Array(s.mask)))
+        e = ms(p0, s); run!(e)
+        h = Array(e.state.h)
+        @test all(h[i] ≈ Shakti.dirichlet_head(OCEAN, zb[i], p0.p_atm, p0.rho_w, p0.rho_sw, zf[i], p0.g) for i in findall(==(OCEAN), Array(e.state.mask)))
     end
 end

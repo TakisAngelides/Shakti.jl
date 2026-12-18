@@ -47,6 +47,7 @@ struct State{A <: AbstractArray}
                   # Q_ice_b), subtracted from mdot's numerator in compute_mdot!. Zero by default
                   # (no effect on mdot), so it is opt-in per run/dataset.
     zb::A         # bedrock elevation
+    z_sl::A       # sea level in the datum of zb [m], per cell: the sea surface above an OCEAN cell (dirichlet_head, apply_boundary_pw!). Filled with p.z_sl by set_initial_conditions!; a coupled model with its own sea-level field sets it with set_sea_level!
     zs::A         # ice surface elevation
     H::A          # ice thickness
     ieb::A        # englacial-to-bed water input i_e->b [m/s] used by the solve: ieb_own + ieb_external (combine_ieb!)
@@ -152,6 +153,7 @@ function State(g::Grid)
     G         = initialize_center_field(g)
     q_T       = initialize_center_field(g)
     zb        = initialize_center_field(g)
+    z_sl      = initialize_center_field(g)
     zs        = initialize_center_field(g)
     H         = initialize_center_field(g)
     ieb       = initialize_center_field(g)
@@ -195,7 +197,7 @@ function State(g::Grid)
     valid_y = @fill(1.0, g.nx, g.ny+1) # float 1.0 = valid; recomputed in compute_face_masks!
 
     return State(
-        h, pw, po, b, b_w, fsw, dfsw_dh, dsrc_dh, dbw_dh, W, b_e, stor, stor_up, b_next, db_next, beta, bump, lc, abs_ub, mdot, melt_open, melt_open0, dh_it, mdot_min, Q_b, Q_diss, Q_sens, Re, K, G, q_T, zb, zs, H, ieb, ieb_own, ieb_external, lambda, A_visc, N, mask,
+        h, pw, po, b, b_w, fsw, dfsw_dh, dsrc_dh, dbw_dh, W, b_e, stor, stor_up, b_next, db_next, beta, bump, lc, abs_ub, mdot, melt_open, melt_open0, dh_it, mdot_min, Q_b, Q_diss, Q_sens, Re, K, G, q_T, zb, z_sl, zs, H, ieb, ieb_own, ieb_external, lambda, A_visc, N, mask,
         dhdx, db_x, q_x, Re_x, b_x, ub_x, taub_x, dpwdx, D_x, K_x, Jw_x, Jg_x, don_x, valid_x,
         dhdy, db_y, q_y, Re_y, b_y, ub_y, taub_y, dpwdy, D_y, K_y, Jw_y, Jg_y, don_y, valid_y,
     )

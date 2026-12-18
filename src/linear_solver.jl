@@ -19,7 +19,8 @@ coupling to it in the matrix (see the symmetric-elimination note on `update_SALS
         # rho_w (subglacial water) since this is the ocean's own hydrostatic
         # pressure, not the drainage system's. min(zb - z_sl, 0) clamps to p_atm
         # if this OCEAN-masked cell's bed happens to be above sea level, instead
-        # of producing a sub-atmospheric pressure. z_sl = 0 gives zb - 0 = zb
+        # of producing a sub-atmospheric pressure. z_sl = 0 gives zb - 0 = zb. The kernels pass the
+        # cell's own sea level, s.z_sl[ix, iy] (State.z_sl)
         # exactly, so the default is bit-identical to the sea-level datum.
         pw_bc = p_atm - rho_sw * ggrav * min(zb_ij - z_sl, zero(zb_ij))
         return pw_bc / (rho_w * ggrav) + zb_ij # h = (pw / (rho_w * g)) + zb -- head is always defined w.r.t. rho_w, the drainage system's own water density
@@ -1021,7 +1022,7 @@ end
         if m == OCEAN || m == LAND # Dirichlet BC
 
             nzval[idxP[ix, iy]] = 1 # set the diagonal value of that row to 1 and the rhs to the value of h we want that row - which represents an i, j grid point - to have
-            rhs[row] = dirichlet_head(m, zb[ix, iy], p_atm, rho_w, rho_sw, z_sl, ggrav)
+            rhs[row] = dirichlet_head(m, zb[ix, iy], p_atm, rho_w, rho_sw, z_sl[ix, iy], ggrav)
 
         elseif m == OTHER_BASIN || m == FROZEN_BED # Dirichlet BC
 
@@ -1078,19 +1079,19 @@ end
                 dirichlet_rhs = zero(eltype(rhs))
                 if ix < nx
                     mE = mask[ix+1, iy]
-                    (mE == OCEAN || mE == LAND) ? (dirichlet_rhs += aE * dirichlet_head(mE, zb[ix+1, iy], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (nzval[idxE[ix, iy]] -= aE) # so again first case here is adding the known value to the rhs and the second case is adding a non-diagonal element to the row
+                    (mE == OCEAN || mE == LAND) ? (dirichlet_rhs += aE * dirichlet_head(mE, zb[ix+1, iy], p_atm, rho_w, rho_sw, z_sl[ix+1, iy], ggrav)) : (nzval[idxE[ix, iy]] -= aE) # so again first case here is adding the known value to the rhs and the second case is adding a non-diagonal element to the row
                 end
                 if ix > 1
                     mW = mask[ix-1, iy]
-                    (mW == OCEAN || mW == LAND) ? (dirichlet_rhs += aW * dirichlet_head(mW, zb[ix-1, iy], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (nzval[idxW[ix, iy]] -= aW)
+                    (mW == OCEAN || mW == LAND) ? (dirichlet_rhs += aW * dirichlet_head(mW, zb[ix-1, iy], p_atm, rho_w, rho_sw, z_sl[ix-1, iy], ggrav)) : (nzval[idxW[ix, iy]] -= aW)
                 end
                 if iy < ny
                     mN = mask[ix, iy+1]
-                    (mN == OCEAN || mN == LAND) ? (dirichlet_rhs += aN * dirichlet_head(mN, zb[ix, iy+1], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (nzval[idxN[ix, iy]] -= aN)
+                    (mN == OCEAN || mN == LAND) ? (dirichlet_rhs += aN * dirichlet_head(mN, zb[ix, iy+1], p_atm, rho_w, rho_sw, z_sl[ix, iy+1], ggrav)) : (nzval[idxN[ix, iy]] -= aN)
                 end
                 if iy > 1
                     mS = mask[ix, iy-1]
-                    (mS == OCEAN || mS == LAND) ? (dirichlet_rhs += aS * dirichlet_head(mS, zb[ix, iy-1], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (nzval[idxS[ix, iy]] -= aS)
+                    (mS == OCEAN || mS == LAND) ? (dirichlet_rhs += aS * dirichlet_head(mS, zb[ix, iy-1], p_atm, rho_w, rho_sw, z_sl[ix, iy-1], ggrav)) : (nzval[idxS[ix, iy]] -= aS)
                 end
 
                 # Update the rhs vector
@@ -1133,7 +1134,7 @@ function update_SALS_elliptic!(sals::SparseAssembledLinearSystem, s::State, g::G
     fill!(nzval, 0)
     fill!(rhs, 0)
 
-    @parallel (1:g.nx, 1:g.ny) update_SALS_elliptic_kernel!(s.dsrc_dh, s.mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.z_sl, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
+    @parallel (1:g.nx, 1:g.ny) update_SALS_elliptic_kernel!(s.dsrc_dh, s.mask, nzval, rhs, idxP, idxE, idxW, idxN, idxS, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, s.z_sl, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
 
     return
 
@@ -1158,7 +1159,7 @@ end
         if m == OCEAN || m == LAND # Dirichlet BC
 
             aP[ix, iy] = 1
-            rhs[row] = dirichlet_head(m, zb[ix, iy], p_atm, rho_w, rho_sw, z_sl, ggrav)
+            rhs[row] = dirichlet_head(m, zb[ix, iy], p_atm, rho_w, rho_sw, z_sl[ix, iy], ggrav)
 
         elseif m == OTHER_BASIN || m == FROZEN_BED # Dirichlet BC
 
@@ -1192,19 +1193,19 @@ end
                 dirichlet_rhs = zero(eltype(rhs))
                 if ix < nx
                     mE = mask[ix+1, iy]
-                    (mE == OCEAN || mE == LAND) ? (dirichlet_rhs += aE_ij * dirichlet_head(mE, zb[ix+1, iy], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (aE[ix, iy] = aE_ij)
+                    (mE == OCEAN || mE == LAND) ? (dirichlet_rhs += aE_ij * dirichlet_head(mE, zb[ix+1, iy], p_atm, rho_w, rho_sw, z_sl[ix+1, iy], ggrav)) : (aE[ix, iy] = aE_ij)
                 end
                 if ix > 1
                     mW = mask[ix-1, iy]
-                    (mW == OCEAN || mW == LAND) ? (dirichlet_rhs += aW_ij * dirichlet_head(mW, zb[ix-1, iy], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (aW[ix, iy] = aW_ij)
+                    (mW == OCEAN || mW == LAND) ? (dirichlet_rhs += aW_ij * dirichlet_head(mW, zb[ix-1, iy], p_atm, rho_w, rho_sw, z_sl[ix-1, iy], ggrav)) : (aW[ix, iy] = aW_ij)
                 end
                 if iy < ny
                     mN = mask[ix, iy+1]
-                    (mN == OCEAN || mN == LAND) ? (dirichlet_rhs += aN_ij * dirichlet_head(mN, zb[ix, iy+1], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (aN[ix, iy] = aN_ij)
+                    (mN == OCEAN || mN == LAND) ? (dirichlet_rhs += aN_ij * dirichlet_head(mN, zb[ix, iy+1], p_atm, rho_w, rho_sw, z_sl[ix, iy+1], ggrav)) : (aN[ix, iy] = aN_ij)
                 end
                 if iy > 1
                     mS = mask[ix, iy-1]
-                    (mS == OCEAN || mS == LAND) ? (dirichlet_rhs += aS_ij * dirichlet_head(mS, zb[ix, iy-1], p_atm, rho_w, rho_sw, z_sl, ggrav)) : (aS[ix, iy] = aS_ij)
+                    (mS == OCEAN || mS == LAND) ? (dirichlet_rhs += aS_ij * dirichlet_head(mS, zb[ix, iy-1], p_atm, rho_w, rho_sw, z_sl[ix, iy-1], ggrav)) : (aS[ix, iy] = aS_ij)
                 end
 
                 rhs[row] = gs + # gap-evolution terms and melt, see gap_budget_terms
@@ -1239,7 +1240,7 @@ function update_MFLS_elliptic!(mfls::MatrixFreeLinearSystem, s::State, g::Grid, 
     fill!(mfls.aS, 0)
     fill!(mfls.rhs, 0)
 
-    @parallel (1:g.nx, 1:g.ny) update_MFLS_elliptic_kernel!(s.dsrc_dh, s.mask, mfls.aP, mfls.aE, mfls.aW, mfls.aN, mfls.aS, mfls.rhs, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, p.z_sl, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
+    @parallel (1:g.nx, 1:g.ny) update_MFLS_elliptic_kernel!(s.dsrc_dh, s.mask, mfls.aP, mfls.aE, mfls.aW, mfls.aN, mfls.aS, mfls.rhs, s.zb, s.h, s.K_x, s.K_y, s.A_visc, s.N, s.lc, s.mdot, s.melt_open, s.beta, s.abs_ub, s.ieb, g.dx2, g.dy2, p.p_atm, p.rho_w, p.rho_sw, s.z_sl, p.rho_i, p.g, p.n, p.n_minus_1_exp, s.b, p.b_min, p.b_max, s.D_x, s.D_y, diffusion_in_head(ds, gc), s.po, p.N_min, p.N_max, s.stor, s.db_x, s.db_y, s.stor_up, s.Jw_x, s.Jw_y, s.Jg_x, s.Jg_y, Val(kfs isa ImplicitUpwind), g.dx, g.dy, s.W, gc, s.bump, s.b_next, s.db_next, be_old, storage_e_v(p, dt), floattype(dt))
 
     return
 

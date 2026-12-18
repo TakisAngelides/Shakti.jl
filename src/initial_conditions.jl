@@ -10,8 +10,11 @@ loop itself would produce them, so `s` is immediately a valid state to time-step
 from. `pw` is initialized to half of ice overburden pressure (`po/2`) as a generic starting
 guess -- not a converged solution, see the elliptic solver for that -- except where the mask
 calls for a prescribed Dirichlet value.
+
+The keyword `z_sl` (default `p.z_sl`) is the sea level in the datum of `zb`, a number or an `nx x ny` field
+(see [`set_sea_level!`](@ref)).
 """
-function set_initial_conditions!(s::State, g::Grid, p::ModelParameters, sl::AbstractSlidingLaw, mask, A_visc, zb, zs, b, G, ub_x, ub_y, ieb, taub_x, taub_y)
+function set_initial_conditions!(s::State, g::Grid, p::ModelParameters, sl::AbstractSlidingLaw, mask, A_visc, zb, zs, b, G, ub_x, ub_y, ieb, taub_x, taub_y; z_sl = p.z_sl)
 
     # State's fields all share one array/element type, so any field's eltype
     # gives the right F -- used below wherever a bare numeric literal would
@@ -49,6 +52,7 @@ function set_initial_conditions!(s::State, g::Grid, p::ModelParameters, sl::Abst
     @. s.lambda = lambda_coeff * s.A_visc
 
     @. s.zb = zb # z elevation of bedrock
+    set_sea_level!(s, z_sl) # sea level: p.z_sl, or the keyword z_sl (a number or an nx x ny field)
     @. s.zs = zs # z elevation of ice surface
 
     @. s.b = b
@@ -131,7 +135,7 @@ end
 $(TYPEDSIGNATURES)
 
 Sets `s.pw` to its prescribed value in every non-`GROUNDED` cell, leaving `GROUNDED` cells alone:
-`OCEAN` the hydrostatic pressure of the ocean water above `zb` (up to the sea level `p.z_sl`), `LAND`/`OTHER_BASIN` `p.p_atm`, and
+`OCEAN` the hydrostatic pressure of the ocean water above `zb` (up to the cell's sea level `s.z_sl`), `LAND`/`OTHER_BASIN` `p.p_atm`, and
 `FROZEN_BED` exactly 0 (no water at all, so `N = po`; see `FROZEN_BED`'s docstring in mask.jl).
 Used by [`set_initial_conditions!`](@ref) and [`set_mask!`](@ref). Vectorized, so GPU compatible.
 """
@@ -139,9 +143,8 @@ function apply_boundary_pw!(s::State, p::ModelParameters)
     F = eltype(s.pw)
     zero_zb = zero(F)
     zero_pw = F(0.0)
-    z_sl = p.z_sl
     @. s.pw = ifelse(s.mask == OCEAN, # hydrostatic pressure of the ocean water above zb, up to the sea level z_sl
-                      p.p_atm - p.rho_sw * p.g * min(s.zb - z_sl, zero_zb), # see linear_solver.jl's dirichlet_head (OCEAN branch) for the sign convention
+                      p.p_atm - p.rho_sw * p.g * min(s.zb - s.z_sl, zero_zb), # see linear_solver.jl's dirichlet_head (OCEAN branch) for the sign convention
                ifelse((s.mask == LAND) | (s.mask == OTHER_BASIN),
                       p.p_atm,
                ifelse(s.mask == FROZEN_BED,
@@ -149,3 +152,16 @@ function apply_boundary_pw!(s::State, p::ModelParameters)
                       s.pw)))
     return s
 end
+
+"""
+$(TYPEDSIGNATURES)
+
+Sets the sea level `z_sl` [m, in the datum of `zb`] of every cell: a number, or a `nx x ny` array for a host model whose
+sea level varies in space (regional sea level, e.g. from a sea-level or GIA model). It enters only the `OCEAN` boundary:
+`pw = p_atm + rho_sw*g*max(z_sl - zb, 0)` and the fixed head of the head solve. [`set_initial_conditions!`](@ref) sets
+it from its keyword `z_sl` (default `p.z_sl`); call this at each coupling step if the host's sea level changes. The prescribed `pw` of
+the boundary cells follows at the next [`set_mask!`](@ref) or [`apply_boundary_pw!`](@ref); the head solve uses the
+new sea level at once.
+"""
+set_sea_level!(s::State, z_sl::Real) = (fill!(s.z_sl, eltype(s.z_sl)(z_sl)); s)
+set_sea_level!(s::State, z_sl::AbstractMatrix) = (copyto!(s.z_sl, z_sl); s)
