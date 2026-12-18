@@ -233,9 +233,9 @@ original scheme lags the whole gap. Where the melt falls within the step the tra
 which is then the smaller ([`compute_b_w_iterate!`](@ref)): with the start-of-step melt a nearly empty cell kept a
 transmissivity for water its row had already drained below zero, and the floor of [`update_water_budget!`](@ref) made up
 the difference (Helheim at 500 m, dt = 1 day, cold start: the dissipation melt halved within the step, a gap 1.7 mm
-larger, 9e-4 of the melt created, and the step never passed [`water_converged`](@ref)). That exception is for the
+larger, 9e-4 of the melt created, and the step never passed `water_converged`). That exception is for the
 cell-local gap update only: under [`WithDiffusion`](@ref) the transmissivity's gap is solved with the start-of-step melt
-alone ([`solve_gap_iterate!`](@ref)) and capped at the start-of-step gap ([`DiffusiveCellGap`](@ref)), and the same
+alone ([`solve_gap_iterate!`](@ref)) and capped at the start-of-step gap (`DiffusiveCellGap`), and the same
 Helheim cold start converged every step that way.
 """
 store_start_of_step_melt!(::AbstractKFaceScheme, s::State) = s

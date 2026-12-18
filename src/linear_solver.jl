@@ -605,7 +605,7 @@ term ([`diffusive_head_terms`](@ref)), so at convergence the head equation and t
 explicit coupling assumed `dt*rate(N, b_old)` plus the diffusion of the old gap instead, and at dt = 1 day lost or created
 up to 1.8 times the melt input of a step. `br` is the bump height of the cell ([`cell_gap`](@ref)), `lr` the bump
 spacing. The transmissivity keeps the start-of-step gap, except under [`ImplicitUpwind`](@ref), where it takes the smaller of
-that gap and `b_next` ([`DiffusiveCellGap`](@ref)): with [`UnfilledCavities`](@ref) a draining cell otherwise passed on
+that gap and `b_next` (`DiffusiveCellGap`): with [`UnfilledCavities`](@ref) a draining cell otherwise passed on
 water its row no longer held (Picard loops of 500 iterations on a moulin slab at dt = 1 day). That `b_next` is solved with
 the melt opening of the start of the step (`melt_open0`, [`solve_gap_iterate!`](@ref)), the head rows' with the iterate's.
 """
@@ -1455,7 +1455,7 @@ $(TYPEDSIGNATURES)
 The gap at the end of the step that the head rows of `DiffusiveGapUpdate` store, from the current head iterate:
 solves SUHMO's coupled gap system ([`solve_b_diffusion!`](@ref), with the current `N`, `melt_open` and `D`) into `s.b_next`,
 leaving the start-of-step gap `s.b` as it is, and each cell's slope in its own head into `s.db_next`
-([`gap_iterate_slope_kernel!`](@ref)). Called by [`refresh_head_dependents!`](@ref) (at the initial guess, or by
+(`gap_iterate_slope_kernel!`). Called by [`refresh_head_dependents!`](@ref) (at the initial guess, or by
 [`Picard_loop!`](@ref) itself outside `step!`, and after each head solve), once the melt and `D` are updated (with the melt of the previous iterate the head rows and the gap disagreed:
 Helheim at 500 m took 31 to 274 iterations per step instead of 6 to 19), and under [`ImplicitUpwind`](@ref) also right
 after `N`, for the transmissivity (Helheim with unfilled cavities: 106 iterations in 5 days instead of 227); a no-op for every

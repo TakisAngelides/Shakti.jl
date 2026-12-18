@@ -160,7 +160,7 @@ through the blister. The converged head is the same, since a converged step is z
 [`Picard_loop!`](@ref) in the first [`BLISTER_ITERS`](@ref) iterations of a step under [`IceUplift`](@ref)
 (`guard.blisters`). On Helheim at 250 m and `dt` = 30 min it cut the iterations per step over a year from 19.7 to 10.5 and
 the run time from 75 to 42 min, with the same water budget and `N` (to 4e-4 of its largest value on any day). Together with
-the Newton term of the [`ImplicitUpwind`](@ref) blend ([`blend_newton`](@ref)) the year took 4.4 iterations per step and
+the Newton term of the [`ImplicitUpwind`](@ref) blend (`blend_newton`) the year took 4.4 iterations per step and
 15 min, with `N` the same to 1.2e-3 of its largest value on any day.
 """
 function limit_blister_steps!(bw::BlisterWork, guard::PicardGuard, s::State, g::Grid, h_prev, p::ModelParameters, dt)

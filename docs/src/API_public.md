@@ -85,6 +85,8 @@ compute_b_w!
 compute_b_w_iterate!
 set_cavity_storage!
 update_water_budget!
+Shakti.store_englacial_water!
+Shakti.store_start_of_step_melt!
 WaterBudget
 water_created
 water_from_head!
@@ -171,6 +173,15 @@ PicardSolver
 elliptic_solver!
 Picard_loop!
 Picard_iteration!
+Shakti.PicardGuard
+Shakti.picard_guard
+Shakti.limit_head_guess!
+Shakti.extrapolate_head!
+Shakti.limit_head_step!
+Shakti.limit_blister_steps!
+Shakti.label_blisters!
+Shakti.BLISTER_ITERS
+Shakti.BLISTER_LINK
 refresh_head_dependents!
 refresh_state!
 ```
@@ -250,6 +261,7 @@ NoDiffusion
 WithDiffusion
 compute_D!
 solve_b_diffusion!
+Shakti.solve_gap_iterate!
 ```
 
 ## Initial conditions

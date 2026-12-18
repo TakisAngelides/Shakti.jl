@@ -769,7 +769,7 @@ b^{(m+1)} = b^{(m)} + \Delta t \left( \frac{\dot m}{\rho_i} + \gamma \left(\math
 ```
 
 at ``N = N^{(m+1)}`` and ``\dot m = \dot m^{(m+1)}``, with ``\mathcal{B}`` the bump height of
-[Gap height](@ref). The equation is piecewise linear in ``b^{(m+1)}``, so it is solved in closed form:
+[Gap height](@ref GapHeight). The equation is piecewise linear in ``b^{(m+1)}``, so it is solved in closed form:
 
 ```math
 b^{(m+1)} =
@@ -929,7 +929,7 @@ continuous in ``b^{(m)}`` and ``N``.
 
 ### [Creep cutoff](@id CreepCutoff)
 
-With ``b_c > 0`` the creep length is ``l_c = b^2/b_c`` for ``b \le b_c`` and ``b`` above ([Gap height](@ref)), so
+With ``b_c > 0`` the creep length is ``l_c = b^2/b_c`` for ``b \le b_c`` and ``b`` above ([Gap height](@ref GapHeight)), so
 the closure ``C\, l_c`` is quadratic in ``b`` below ``b_c``, and very thin gaps close more slowly, since
 ``l_c = b^2/b_c`` is smaller than ``b`` there. The rate of
 the gap changes its formula at two gap values, the bump height ``\mathcal{B}``, above which sliding no longer opens
@@ -966,7 +966,7 @@ of the previous step.
 ### [Gap diffusion](@id GapDiffusion)
 
 Under `WithDiffusion` the gap equation gains the wall-melt term ``\nabla\cdot(\mathcal{D}\nabla b)``
-([Gap height](@ref)), which couples neighbouring cells. No cell can then compute its gap alone, and the gap
+([Gap height](@ref GapHeight)), which couples neighbouring cells. No cell can then compute its gap alone, and the gap
 update becomes a second linear system, that of SUHMO [Felden2023](@cite),
 
 ```math

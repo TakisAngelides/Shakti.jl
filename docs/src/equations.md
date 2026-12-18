@@ -156,7 +156,7 @@ cell ``b_e`` still changes when the overburden does, since ``p_o`` depends on ``
 water drains from the ice to the bed as ``p_o`` falls. On Shakti's sheet (`FilledCavities()`, `NoUplift()`)
 there is no clamp and ``b_e = e_v (h - z_b)``.
 
-## Gap height
+## [Gap height](@id GapHeight)
 
 The gap opens by melting of the ice roof and by sliding over bed bumps, and it closes by viscous
 creep of the ice:
