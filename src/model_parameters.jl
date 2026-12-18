@@ -176,11 +176,12 @@ faces then switched between closed and the transmissivity of its water between P
 `gd` is the unclamped update's, which can be many orders above the cell's face coefficients `Kf`: the iteration then closes
 only `Kf/(gd + Kf)` of the remaining head step per iteration. A dry cell that must go unfilled to feed its freeze-on
 then crawls toward `zb` by millimetres. On Antarctica at 16 km with dt = 1 day a cell 155 m above `zb` with `gd/Kf ~ 1e7`
-did not converge in 50 000 Picard iterations. A finite `held_slope_cap = c` caps that slope at `c*Kf`, so each iteration
+did not converge in 50 000 Picard iterations. A finite `held_slope_cap = c` caps that slope at `c*Kf` where the bed does not melt (`mdot <= 0`), so each iteration
 closes at least `1/(1 + c)` of the step. Here `Kf` is the row's whole coupling to its neighbours: the face coefficients
 plus, under [`ImplicitUpwind`](@ref), its Newton terms, which can exceed the face coefficients of a dry cell fed by a wet
 neighbour by many orders (a cap at the face coefficients alone left such a row nearly singular). With `c = 1` that step
-converged in 11 iterations, and `c` from 0.1 to 10 gave the same result (head within 2e-8 m). The source keeps the clamped gap, so a converged step solves the same equations; only
+converged in 11 iterations, and `c` from 0.1 to 10 gave the same result (head within 2e-8 m). A melting cell held at
+`b_min` keeps the unclamped slope: it fills and releases the clamp, and capped its head swung between `zb` and flotation. The source keeps the clamped gap, so a converged step solves the same equations; only
 the path changes, and converged heads differ by up to the Picard tolerance.
 
 `outflow_only_land` and `outflow_only_ocean` (default `true`) let a `LAND` or `OCEAN` face pass water out of the grounded

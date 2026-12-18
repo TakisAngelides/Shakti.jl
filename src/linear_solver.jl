@@ -687,7 +687,12 @@ end
         # coefficients alone left that row a diagonal of 3e-15 of its largest entry (cuDSS: perturbed pivot). Capped at the
         # whole coupling, gd > 0 keeps the row diagonally dominant, and the converged step solves the same equations (only
         # the slope changes).
-        kf > 0 && isfinite(gu.slope_cap) && (gd = min(gd, gu.slope_cap * kf))
+        # Only where the bed does not melt (mdot <= 0): that cell must drain to go unfilled, and the held slope is what stops it
+        # (day 58: a cell with mdot = 0 crawled 3 cm an iteration). A
+        # melting cell held at b_min fills and releases the clamp, where the unclamped slope is the right one; capped, its
+        # head was left all but free and swung between zb and flotation across the release (a chain of melting cells at
+        # 1-2 b_min between frozen bed, AIS-16 day 362: a cycle of 100 iterations to the cap, 55 iterations uncapped).
+        kf > 0 && mdot <= 0 && isfinite(gu.slope_cap) && (gd = min(gd, gu.slope_cap * kf))
     end
     return mdot / rho_w - (G0 - W) * inv_dt + gd * h, gd
 end
